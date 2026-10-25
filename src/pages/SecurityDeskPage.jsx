@@ -7,6 +7,8 @@ import { normalizeDbItem } from "../lib/itemService";
 import {
   fetchAllClaimsForSecurity,
   normalizeDbClaim,
+  approveClaim,
+  rejectClaim,
 } from "../lib/claimService";
 import { completeHandover } from "../lib/handoverService";
 import ItemImage from "../components/common/ItemImage";
@@ -481,6 +483,11 @@ export default function SecurityDeskPage() {
               claim={findActiveClaimForItem(selectedItem.id)}
               handoverClaim={claimableForHandover(selectedItem)}
               onClose={() => clearHighlights()}
+              reviewerUserId={user?.id}
+              onClaimActioned={() => {
+                refreshItems();
+                loadData();
+              }}
               submitHandoverAction={async () => {
                 const approvedClaim = findApprovedClaimForItem(selectedItem.id);
                 if (!approvedClaim) {
@@ -527,11 +534,15 @@ export default function SecurityDeskPage() {
   );
 }
 
-function DetailPanel({ item, claim, handoverClaim, onClose, submitHandoverAction }) {
-  const navigate = useNavigate();
+function DetailPanel({ item, claim, handoverClaim, onClose, submitHandoverAction, reviewerUserId, onClaimActioned }) {
   const [loading, setLoading] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
+
+  // Inline approve / reject state (pending claims only)
+  const [showRejectInput, setShowRejectInput] = useState(false);
+  const [rejectionReason, setRejectionReason] = useState("");
+  const [claimActionLoading, setClaimActionLoading] = useState(false);
 
   async function handleCompleteHandover() {
     setLoading(true);
@@ -543,6 +554,52 @@ function DetailPanel({ item, claim, handoverClaim, onClose, submitHandoverAction
       setActionError(err.message || "Handover failed.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleInlineApprove() {
+    if (!claim || claimActionLoading) return;
+    setClaimActionLoading(true);
+    setActionError("");
+    setActionSuccess("");
+    try {
+      await approveClaim({
+        claimId: claim.id,
+        itemId: claim.itemId,
+        reviewerId: reviewerUserId,
+      });
+      setActionSuccess("Claim approved. Item is ready for handover.");
+      onClaimActioned?.();
+    } catch (err) {
+      setActionError(err.message || "Failed to approve claim.");
+    } finally {
+      setClaimActionLoading(false);
+    }
+  }
+
+  async function handleInlineReject() {
+    if (!claim || claimActionLoading) return;
+    if (!showRejectInput) {
+      setShowRejectInput(true);
+      return;
+    }
+    setClaimActionLoading(true);
+    setActionError("");
+    setActionSuccess("");
+    try {
+      await rejectClaim({
+        claimId: claim.id,
+        reviewerId: reviewerUserId,
+        rejectionReason: rejectionReason.trim(),
+      });
+      setActionSuccess("Claim rejected with feedback sent to claimant.");
+      setShowRejectInput(false);
+      setRejectionReason("");
+      onClaimActioned?.();
+    } catch (err) {
+      setActionError(err.message || "Failed to reject claim.");
+    } finally {
+      setClaimActionLoading(false);
     }
   }
 
@@ -630,20 +687,56 @@ function DetailPanel({ item, claim, handoverClaim, onClose, submitHandoverAction
                 <div className="bg-surface-container p-2.5 rounded text-body-sm text-on-surface">{claim.contextDetails}</div>
               </div>
             )}
-          </div>
-
-          {claim.rawStatus === "pending" && (
-            <div className="flex gap-2">
-              <button onClick={() => navigate("/claims")} disabled={loading} className="flex-1 px-4 py-2 bg-tertiary text-on-tertiary rounded-lg font-medium hover:bg-tertiary-container disabled:opacity-50 transition-opacity flex items-center justify-center gap-2">
-                {loading ? <div className="w-4 h-4 border-2 border-on-tertiary border-t-transparent rounded-full animate-spin" /> : <span className="material-symbols-outlined text-[18px]">check_circle</span>}
-                Approve & Prepare Handover
-              </button>
-              <button onClick={() => navigate("/claims")} disabled={loading} className="px-4 py-2 bg-error text-on-error rounded-lg font-medium hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2">
-                {loading ? <div className="w-4 h-4 border-2 border-on-error border-t-transparent rounded-full animate-spin" /> : <span className="material-symbols-outlined text-[18px]">cancel</span>}
-                Reject
-              </button>
+            {claim.rawStatus === "pending" && (
+            <div className="flex flex-col gap-2">
+              {showRejectInput && (
+                <div className="p-3 bg-error-container/10 border border-error/20 rounded-lg flex flex-col gap-2">
+                  <label className="text-label-md text-error font-medium">
+                    Rejection Reason / Guidance for Claimant (optional):
+                  </label>
+                  <textarea
+                    rows="2"
+                    value={rejectionReason}
+                    onChange={(e) => setRejectionReason(e.target.value)}
+                    placeholder="Explain why the evidence was insufficient…"
+                    className="w-full p-2 border border-outline-variant rounded-md text-body-sm bg-surface-container-lowest text-on-surface focus:border-error focus:outline-none"
+                  />
+                </div>
+              )}
+              <div className="flex gap-2">
+                <button
+                  onClick={handleInlineApprove}
+                  disabled={claimActionLoading || showRejectInput}
+                  className="flex-1 px-4 py-2 bg-tertiary text-on-tertiary rounded-lg font-medium hover:bg-tertiary-container disabled:opacity-50 transition-opacity flex items-center justify-center gap-2"
+                >
+                  {claimActionLoading && !showRejectInput
+                    ? <div className="w-4 h-4 border-2 border-on-tertiary border-t-transparent rounded-full animate-spin" />
+                    : <span className="material-symbols-outlined text-[18px]">check_circle</span>}
+                  Approve &amp; Prepare Handover
+                </button>
+                <button
+                  onClick={handleInlineReject}
+                  disabled={claimActionLoading}
+                  className="px-4 py-2 bg-error text-on-error rounded-lg font-medium hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2"
+                >
+                  {claimActionLoading && showRejectInput
+                    ? <div className="w-4 h-4 border-2 border-on-error border-t-transparent rounded-full animate-spin" />
+                    : <span className="material-symbols-outlined text-[18px]">cancel</span>}
+                  {showRejectInput ? "Confirm Rejection" : "Reject"}
+                </button>
+              </div>
+              {showRejectInput && (
+                <button
+                  onClick={() => { setShowRejectInput(false); setRejectionReason(""); }}
+                  disabled={claimActionLoading}
+                  className="text-body-sm text-on-surface-variant hover:text-on-surface text-center"
+                >
+                  Cancel rejection
+                </button>
+              )}
             </div>
           )}
+          </div>
 
           {claim.rawStatus === "approved" && (
             <div className="border-t border-outline-variant/20 pt-3 space-y-2">
