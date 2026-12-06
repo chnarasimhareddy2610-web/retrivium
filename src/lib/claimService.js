@@ -1,6 +1,7 @@
 import { supabase } from "./supabaseClient";
 import {
   CLAIM_EVIDENCE_MAX_LENGTH,
+  CLAIM_EVIDENCE_MIN_LENGTH,
   CLAIM_FEEDBACK_MAX_LENGTH,
   serializeClaimEvidence,
   claimEvidenceLengthError,
@@ -48,8 +49,18 @@ export async function createClaim({ itemId, userId, notes, distinguishingFeature
     throw new Error("Missing required parameters to submit claim.");
   }
 
-  if (!notes?.trim()) {
+  const trimmedNotes = notes?.trim() || "";
+
+  if (!trimmedNotes) {
     throw new Error("Proof / verification notes are required.");
+  }
+
+  // The minimum applies to the claimant's raw proof text, never to the
+  // serialized blob: an empty blob already serializes to ~87 characters.
+  if (trimmedNotes.length < CLAIM_EVIDENCE_MIN_LENGTH) {
+    throw new Error(
+      `Please describe how you can prove ownership (at least ${CLAIM_EVIDENCE_MIN_LENGTH} characters).`
+    );
   }
 
   // Validate the exact payload that will be stored against the same cap the
