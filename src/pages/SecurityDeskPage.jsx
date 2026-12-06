@@ -12,6 +12,7 @@ import {
 } from "../lib/claimService";
 import { completeHandover } from "../lib/handoverService";
 import ItemImage from "../components/common/ItemImage";
+import { CLAIM_FEEDBACK_MAX_LENGTH } from "../lib/claimEvidence";
 
 import { isSecurityOrAdminRole } from "../lib/roleUtils";
 import { useRealtimeRefresh } from "../hooks/useRealtimeRefresh";
@@ -592,7 +593,11 @@ function DetailPanel({ item, claim, handoverClaim, onClose, submitHandoverAction
         reviewerId: reviewerUserId,
         rejectionReason: rejectionReason.trim(),
       });
-      setActionSuccess("Claim rejected with feedback sent to claimant.");
+      setActionSuccess(
+        rejectionReason.trim()
+          ? "Claim rejected with feedback sent to claimant."
+          : "Claim rejected. No feedback was provided."
+      );
       setShowRejectInput(false);
       setRejectionReason("");
       onClaimActioned?.();
@@ -698,6 +703,7 @@ function DetailPanel({ item, claim, handoverClaim, onClose, submitHandoverAction
                     rows="2"
                     value={rejectionReason}
                     onChange={(e) => setRejectionReason(e.target.value)}
+                    maxLength={CLAIM_FEEDBACK_MAX_LENGTH}
                     placeholder="Explain why the evidence was insufficient…"
                     className="w-full p-2 border border-outline-variant rounded-md text-body-sm bg-surface-container-lowest text-on-surface focus:border-error focus:outline-none"
                   />

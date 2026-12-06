@@ -10,6 +10,13 @@ import {
   rejectClaim,
   normalizeDbClaim,
 } from "../lib/claimService";
+import {
+  CLAIM_EVIDENCE_MAX_LENGTH,
+  CLAIM_EVIDENCE_MIN_LENGTH,
+  CLAIM_FEEDBACK_MAX_LENGTH,
+  claimEvidenceLength,
+  claimEvidenceLengthError,
+} from "../lib/claimEvidence";
 import ItemImage from "../components/common/ItemImage";
 import { useRealtimeRefresh } from "../hooks/useRealtimeRefresh";
 
@@ -83,6 +90,15 @@ export default function ClaimsPage() {
     (item) => item.status === "Found" && item._fromDb && item.reportedBy !== user?.id
   );
 
+  // Same serialization and cap used by the service and the database, so this
+  // counter always agrees with what will actually be stored.
+  const evidenceLength = claimEvidenceLength({
+    notes: claimNotes,
+    distinguishingFeatures,
+    knownContents,
+    contextDetails,
+  });
+
   useEffect(() => {
     // Cancel in-flight fetches when role/user changes so a slow
     // pre-role fetch (e.g. student path) cannot overwrite the
@@ -140,8 +156,20 @@ export default function ClaimsPage() {
       setFormError("Please select a found item to claim.");
       return;
     }
-    if (!claimNotes.trim() || claimNotes.trim().length < 20) {
-      setFormError("Please describe how you can prove ownership (at least 20 characters).");
+    if (!claimNotes.trim() || claimNotes.trim().length < CLAIM_EVIDENCE_MIN_LENGTH) {
+      setFormError(
+        `Please describe how you can prove ownership (at least ${CLAIM_EVIDENCE_MIN_LENGTH} characters).`
+      );
+      return;
+    }
+    const evidenceError = claimEvidenceLengthError({
+      notes: claimNotes,
+      distinguishingFeatures,
+      knownContents,
+      contextDetails,
+    });
+    if (evidenceError) {
+      setFormError(evidenceError);
       return;
     }
 
@@ -238,7 +266,11 @@ export default function ClaimsPage() {
       );
       // Re-sync shared item state so Browse/Reports match the DB.
       refreshItems();
-      setReviewSuccessMsg("Claim REJECTED with feedback provided to claimant.");
+      setReviewSuccessMsg(
+        rejectionReason.trim()
+          ? "Claim REJECTED with feedback provided to claimant."
+          : "Claim REJECTED. No feedback was provided."
+      );
       setTimeout(() => {
         setReviewModalOpen(false);
         setReviewClaim(null);
@@ -583,7 +615,16 @@ export default function ClaimsPage() {
                   required
                   minLength={20}
                 />
-                <p className="text-[11px] text-on-surface-variant mt-0.5">{claimNotes.trim().length}/20 min characters</p>
+                <p
+                  className={`text-[11px] mt-0.5 ${
+                    evidenceLength > CLAIM_EVIDENCE_MAX_LENGTH
+                      ? "text-error font-medium"
+                      : "text-on-surface-variant"
+                  }`}
+                >
+                  {claimNotes.trim().length}/{CLAIM_EVIDENCE_MIN_LENGTH} min characters ·{" "}
+                  {evidenceLength}/{CLAIM_EVIDENCE_MAX_LENGTH} total evidence
+                </p>
               </div>
 
               {/* Field 2 — Distinguishing Features (optional) */}
@@ -763,6 +804,7 @@ export default function ClaimsPage() {
                   rows="2"
                   value={rejectionReason}
                   onChange={(e) => setRejectionReason(e.target.value)}
+                  maxLength={CLAIM_FEEDBACK_MAX_LENGTH}
                   placeholder="Explain why evidence was insufficient (e.g. incorrect serial number, lock screen code did not match)..."
                   className="w-full p-2 border border-outline-variant rounded-md text-body-sm bg-surface-container-lowest text-on-surface focus:border-error focus:outline-none"
                 />

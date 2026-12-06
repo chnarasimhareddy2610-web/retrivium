@@ -1,4 +1,10 @@
 import { supabase } from "./supabaseClient";
+import {
+  CLAIM_EVIDENCE_MAX_LENGTH,
+  CLAIM_FEEDBACK_MAX_LENGTH,
+  serializeClaimEvidence,
+  claimEvidenceLengthError,
+} from "./claimEvidence";
 
 /**
  * Fetch all claims for the current authenticated user.
@@ -33,8 +39,9 @@ export async function fetchMyClaims(userId) {
  *   - knownContents: bag contents, wallet cards, what's inside the case, etc.
  *   - contextDetails: when/where/how the claimant last had the item
  *
- * All evidence is stored in the `notes` column as a structured JSON blob so
- * no schema migration is required.
+ * All evidence is stored in the `notes` column as one structured JSON blob.
+ * The blob's length is validated here against CLAIM_EVIDENCE_MAX_LENGTH,
+ * which is the same cap `claims_notes_length` enforces in the database.
  */
 export async function createClaim({ itemId, userId, notes, distinguishingFeatures, knownContents, contextDetails }) {
   if (!itemId || !userId) {
@@ -45,30 +52,34 @@ export async function createClaim({ itemId, userId, notes, distinguishingFeature
     throw new Error("Proof / verification notes are required.");
   }
 
-  // Check if user already claimed this item
-  const { data: existing, error: checkError } = await supabase
+  // Validate the exact payload that will be stored against the same cap the
+  // database enforces, before any network call. Evidence is never truncated.
+  const evidence = { notes, distinguishingFeatures, knownContents, contextDetails };
+  const evidenceError = claimEvidenceLengthError(evidence);
+  if (evidenceError) {
+    throw new Error(evidenceError);
+  }
+
+  // A rejected claim no longer blocks a retry: only an ACTIVE claim counts.
+  const { data: activeClaim, error: checkError } = await supabase
     .from("claims")
     .select("id")
     .eq("item_id", itemId)
     .eq("claimant_id", userId)
+    .neq("status", "rejected")
     .maybeSingle();
 
   if (checkError) {
     console.warn("Check existing claim error:", checkError.message);
   }
 
-  if (existing) {
+  if (activeClaim) {
     throw new Error("You have already submitted a claim for this item.");
   }
 
-  // Serialize structured evidence into the notes column as a JSON blob.
-  // This keeps the schema additive-free while enabling richer evidence collection.
-  const evidenceBlob = JSON.stringify({
-    notes: notes.trim(),
-    distinguishingFeatures: distinguishingFeatures?.trim() || null,
-    knownContents: knownContents?.trim() || null,
-    contextDetails: contextDetails?.trim() || null,
-  });
+  // Structured evidence is stored in the notes column as a JSON blob; that
+  // blob's length is what the claims_notes_length constraint measures.
+  const evidenceBlob = serializeClaimEvidence(evidence);
 
   const { data, error } = await supabase
     .from("claims")
@@ -95,8 +106,14 @@ export async function createClaim({ itemId, userId, notes, distinguishingFeature
     if (error.code === "23505") {
       throw new Error("You have already submitted a claim for this item.");
     }
-    if (error.message?.includes("check constraint") || error.message?.includes("RLS")) {
-      throw new Error("Claims can only be filed on found items by other users.");
+    if (error.code === "23514") {
+      // Only the evidence length check applies to the columns written above.
+      throw new Error(
+        `Your ownership evidence exceeds the ${CLAIM_EVIDENCE_MAX_LENGTH}-character limit. Shorten it and try again.`
+      );
+    }
+    if (error.code === "42501") {
+      throw new Error("Claims can only be filed on found items you did not report.");
     }
     throw error;
   }
@@ -207,42 +224,31 @@ export async function approveClaim({ claimId, itemId, reviewerId }) {
 
 /**
  * Reject a claim by Security / Admin.
- * Optionally accepts a rejectionReason string which is appended to the
- * stored notes blob so the claimant can see Security's feedback.
- * No schema migration required — uses the existing notes column.
+ * Optionally accepts a rejectionReason string which is stored in the
+ * dedicated rejection_reason column so the claimant can read Security's
+ * feedback. The submitted evidence blob is never rewritten.
  */
 export async function rejectClaim({ claimId, reviewerId, rejectionReason }) {
   if (!claimId || !reviewerId) {
     throw new Error("Missing parameters to reject claim.");
   }
 
-  // If a rejection reason was provided, read the current notes, deserialize,
-  // add the rejectionFeedback key, then re-serialize before writing back.
-  let updatePayload = {
+  const feedback = rejectionReason?.trim() || null;
+
+  if (feedback && feedback.length > CLAIM_FEEDBACK_MAX_LENGTH) {
+    throw new Error(
+      `Rejection feedback is too long (${feedback.length}/${CLAIM_FEEDBACK_MAX_LENGTH} characters). Shorten it and try again.`
+    );
+  }
+
+  // Feedback goes to its own column, so the claimant's evidence is preserved
+  // byte-for-byte and can never overflow the notes length limit.
+  const updatePayload = {
     status: "rejected",
     reviewed_by: reviewerId,
     reviewed_at: new Date().toISOString(),
+    rejection_reason: feedback,
   };
-
-  if (rejectionReason?.trim()) {
-    // Read existing notes so we don't lose evidence the claimant submitted.
-    const { data: existing } = await supabase
-      .from("claims")
-      .select("notes")
-      .eq("id", claimId)
-      .single();
-
-    const rawNotes = existing?.notes || "";
-    let parsed;
-    try {
-      parsed = rawNotes ? JSON.parse(rawNotes) : {};
-    } catch {
-      parsed = { notes: rawNotes };
-    }
-
-    parsed.rejectionFeedback = rejectionReason.trim();
-    updatePayload.notes = JSON.stringify(parsed);
-  }
 
   const { data, error } = await supabase
     .from("claims")
@@ -284,7 +290,7 @@ export function normalizeDbClaim(row) {
   let distinguishingFeatures = null;
   let knownContents = null;
   let contextDetails = null;
-  let rejectionFeedback = null;
+  let legacyRejectionFeedback = null;
 
   if (row.notes) {
     try {
@@ -293,12 +299,15 @@ export function normalizeDbClaim(row) {
       distinguishingFeatures = parsed.distinguishingFeatures || null;
       knownContents = parsed.knownContents || null;
       contextDetails = parsed.contextDetails || null;
-      rejectionFeedback = parsed.rejectionFeedback || null;
+      legacyRejectionFeedback = parsed.rejectionFeedback || null;
     } catch {
       // Legacy plain-text notes — display as-is.
       evidenceNotes = row.notes;
     }
   }
+
+  // Current column wins; legacy rows carried feedback inside the notes JSON.
+  const rejectionFeedback = row.rejection_reason || legacyRejectionFeedback || null;
 
   return {
     id: row.id,
