@@ -6,6 +6,11 @@ import rateLimit from "express-rate-limit";
 import { config } from "./config/env.js";
 import healthRoutes from "./routes/healthRoutes.js";
 import authRoutes from "./routes/authRoutes.js";
+import itemRoutes from "./routes/itemRoutes.js";
+import claimRoutes from "./routes/claimRoutes.js";
+import securityRoutes from "./routes/securityRoutes.js";
+import notificationRoutes from "./routes/notificationRoutes.js";
+import cloudinaryRoutes from "./routes/cloudinaryRoutes.js";
 import notFound from "./middleware/notFound.js";
 import errorHandler from "./middleware/errorHandler.js";
 
@@ -73,6 +78,11 @@ app.use(
 
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
+app.use("/api/items", itemRoutes);
+app.use("/api/claims", claimRoutes);
+app.use("/api/security", securityRoutes);
+app.use("/api/items", cloudinaryRoutes);
+app.use("/api/notifications", notificationRoutes);
 
 // 404 for anything else, then the single error handler.
 app.use(notFound);
