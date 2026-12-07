@@ -57,3 +57,105 @@ In the Supabase dashboard, open Authentication → URL Configuration and set:
 
 Supabase storage (`item-images`) and the database migrations need no Vercel-side
 configuration; they live in the Supabase project.
+
+---
+
+# MERN backend (migration branch `mern-migration`)
+
+The Supabase build above stays the stable, deployed fallback. On the
+`mern-migration` branch a Node.js + Express + MongoDB API is being built in
+`server/`, alongside the unchanged React frontend. Phase 1 is the transport
+foundation only: configuration, security middleware, a health endpoint and
+graceful shutdown. No authentication, no models, no business routes yet.
+
+## Architecture
+
+```
+server/
+  app.js                    Express app: helmet, CORS, JSON parsing, rate limit,
+                            404 + central error handler (no sockets opened)
+  server.js                 Entry point: connect MongoDB, listen, graceful shutdown
+  config/env.js             dotenv + zod validation of required variables
+  config/db.js              Reusable Mongoose connection, state helpers
+  middleware/notFound.js    404 for unmatched routes
+  middleware/errorHandler.js  Single JSON error response; hides internal errors
+  routes/healthRoutes.js    GET /api/health
+  controllers/healthController.js
+  utils/ApiError.js         Operational HTTP error type
+  utils/check.js            `npm run check` self-check
+```
+
+The frontend and backend are separate processes with separate dependency trees.
+The frontend keeps reading `VITE_SUPABASE_*` from `.env.local`; the server reads
+its own `server/.env`. Nothing in `src/` was changed for this migration.
+
+## Server installation
+
+```bash
+cd server
+npm install
+```
+
+The server has its own `package.json` and `package-lock.json`; the frontend
+dependencies are untouched.
+
+## Server environment setup
+
+1. Copy the template: `cp server/.env.example server/.env` (PowerShell:
+   `Copy-Item server/.env.example server/.env`).
+2. Fill in the values. **You must supply your own MongoDB Atlas connection
+   string** — create a cluster, a database user and add your IP to the Atlas
+   access list, then paste the `mongodb+srv://…` URI into `MONGODB_URI` locally.
+   It is never committed and never logged.
+3. `server/.env` is git-ignored; `server/.env.example` is the tracked template
+   and must keep placeholders only.
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `PORT` | no (default `5000`) | HTTP port |
+| `NODE_ENV` | no (default `development`) | `development` \| `test` \| `production` |
+| `CLIENT_ORIGIN` | no (default `http://localhost:5173`) | Exact origin allowed by CORS |
+| `MONGODB_URI` | **yes** | MongoDB Atlas connection string |
+
+Missing or malformed configuration fails at startup with a message naming the
+variable, never echoing its value.
+
+## Running both processes
+
+```bash
+# terminal 1 - frontend (from the repo root)
+npm run dev            # http://localhost:5173
+
+# terminal 2 - backend (from server/)
+cd server
+npm run dev            # http://localhost:5000, restarts on change (node --watch)
+```
+
+Other server scripts: `npm start` (no watch) and `npm run check` (validates
+required files, parses every server file, confirms `.env.example` documents the
+variables).
+
+## Health endpoint
+
+```
+GET http://localhost:5000/api/health
+```
+
+```json
+{
+  "success": true,
+  "status": "ok",
+  "service": "retrivium-api",
+  "environment": "development",
+  "uptimeSeconds": 12,
+  "timestamp": "2026-12-07T10:00:00.000Z",
+  "database": { "status": "connected" }
+}
+```
+
+Returns `200` when MongoDB is connected and `503` with `"status": "degraded"`
+when it is not. It never returns the connection string, host, credentials or
+internal error details. Unknown routes return a JSON `404`.
+
+The server will not start without a working database connection, so this
+endpoint is only reachable once `MONGODB_URI` is valid.
