@@ -26,9 +26,32 @@ const REQUIRED_FILES = [
   "routes/healthRoutes.js",
   "controllers/healthController.js",
   "utils/ApiError.js",
+  "models/User.js",
+  "models/RefreshSession.js",
+  "controllers/authController.js",
+  "routes/authRoutes.js",
+  "middleware/requireAuth.js",
+  "middleware/requireRole.js",
+  "middleware/validate.js",
+  "middleware/verifyOrigin.js",
+  "validators/authValidators.js",
+  "utils/tokens.js",
+  "utils/cookies.js",
+  "utils/roles.js",
+  "scripts/createStaff.js",
 ];
 
-const REQUIRED_ENV_NAMES = ["PORT", "NODE_ENV", "CLIENT_ORIGIN", "MONGODB_URI"];
+const REQUIRED_ENV_NAMES = [
+  "PORT",
+  "NODE_ENV",
+  "CLIENT_ORIGIN",
+  "MONGODB_URI",
+  "JWT_ACCESS_SECRET",
+  "ACCESS_TOKEN_TTL",
+  "REFRESH_TOKEN_TTL",
+  "BCRYPT_ROUNDS",
+  "COOKIE_SAME_SITE",
+];
 
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git", "dist", "coverage"]);
 

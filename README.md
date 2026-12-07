@@ -159,3 +159,109 @@ internal error details. Unknown routes return a JSON `404`.
 
 The server will not start without a working database connection, so this
 endpoint is only reachable once `MONGODB_URI` is valid.
+
+## Authentication API (phase 2)
+
+The Express API now owns authentication: users, bcrypt password hashes, JWT
+access tokens and rotating refresh sessions. **The React app still signs in
+through Supabase** — the frontend cutover happens only after the item, claim and
+storage services are migrated, because those modules depend on a Supabase
+session.
+
+Extra server variables (see `server/.env.example`):
+
+| Variable | Required | Notes |
+| --- | --- | --- |
+| `JWT_ACCESS_SECRET` | **yes** | ≥ 32 random characters; signs both token types |
+| `ACCESS_TOKEN_TTL` | no (default `15m`) | Access token lifetime |
+| `REFRESH_TOKEN_TTL` | no (default `7d`) | Refresh session lifetime |
+| `BCRYPT_ROUNDS` | no (default `12`) | bcrypt cost, 10–15 |
+| `COOKIE_SAME_SITE` | no (default `lax`) | `lax` locally, `none` for a cross-origin HTTPS deployment |
+
+Generate a secret with:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+```
+
+### Endpoints
+
+| Method | Path | Auth | Notes |
+| --- | --- | --- | --- |
+| POST | `/api/auth/register` | — | Always creates a `student`; 10 req/15 min |
+| POST | `/api/auth/login` | — | Sets the refresh cookie; 10 failures/15 min |
+| POST | `/api/auth/refresh` | refresh cookie | Rotates the cookie, returns a new access token |
+| POST | `/api/auth/logout` | refresh cookie | Revokes the session family, clears the cookie |
+| GET | `/api/auth/me` | `Authorization: Bearer` | Returns the current user |
+| GET | `/api/health` | — | Unchanged from phase 1 |
+
+`POST /api/auth/register` body: `fullName`, `email`, `password` (8–72 chars),
+optionally `studentId`, `department`, `year`, `phone`. Bodies are strict — a
+`role` key is rejected with `400`, never honoured.
+
+### Response contract (for the future frontend cutover)
+
+```json
+{
+  "success": true,
+  "data": {
+    "user": {
+      "id": "…", "email": "…", "fullName": "…", "studentId": null,
+      "department": null, "year": null, "phone": null, "avatarUrl": null,
+      "role": "student", "createdAt": "…", "updatedAt": "…"
+    },
+    "accessToken": "<jwt>",
+    "tokenType": "Bearer",
+    "expiresIn": 900
+  }
+}
+```
+
+Errors are uniform: `{ "success": false, "error": { "message": "…", "code": "…", "details": [{ "field", "message" }] } }`
+with codes `VALIDATION_ERROR`, `EMAIL_IN_USE`, `INVALID_CREDENTIALS`,
+`NO_ACCESS_TOKEN`, `INVALID_ACCESS_TOKEN`, `NO_REFRESH_TOKEN`,
+`INVALID_REFRESH_TOKEN`, `REFRESH_TOKEN_REUSED`, `INSUFFICIENT_ROLE`,
+`ORIGIN_NOT_ALLOWED`, `RATE_LIMITED`.
+
+Client rules for the cutover: keep the access token in memory only (never
+`localStorage`), send `credentials: "include"` on auth calls, call
+`/api/auth/refresh` once on 401 and retry, and treat `/api/auth/me` as the
+session bootstrap instead of `supabase.auth.getSession()`.
+
+### Tokens
+
+- Access JWT: `HS256`, 15 minutes, `iss=retrivium-api`, `aud=retrivium-web`,
+  claims `sub`, `role`, `type=access`.
+- Refresh JWT: same signing secret, `type=refresh`, `jti` = session id, carried
+  only in the `retrivium_refresh` cookie (`HttpOnly`, `SameSite` from config,
+  `Secure` in production, `Path=/api/auth`, lifetime `REFRESH_TOKEN_TTL`).
+- MongoDB stores only a SHA-256 hash of each refresh token, plus expiry, family
+  id and revocation state (`RefreshSession`, TTL-indexed on `expiresAt`).
+- Rotation: every refresh revokes the presented record and issues a successor in
+  the same family. Presenting an already-rotated token revokes the whole family
+  (replay defence). Logout revokes the family.
+
+### Staff accounts
+
+Public registration cannot create `security` or `admin` users. Provision them
+locally with the CLI (password hashed with bcrypt, never echoed or logged):
+
+```bash
+cd server
+npm run staff:create -- --email desk@university.edu --role security --name "Desk Officer"
+# or interactively:
+npm run staff:create
+# or from the environment:
+STAFF_EMAIL=… STAFF_PASSWORD=… STAFF_ROLE=admin STAFF_FULL_NAME="…" node scripts/createStaff.js
+```
+
+It validates the role (`security` | `admin`), refuses to touch an existing
+account without `--update` (which resets password and role), and exits non-zero
+with a clear message on any validation failure. `--help` lists every flag.
+
+### Authorization
+
+`requireAuth` verifies the access JWT (signature, expiry, issuer, audience) and
+re-reads the user from MongoDB, so role changes and deleted accounts take effect
+immediately. `requireRole("security", "admin")` then authorises from that
+database record. A `userId` in the request body is never used as identity.

@@ -1,18 +1,20 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import { config } from "./config/env.js";
 import healthRoutes from "./routes/healthRoutes.js";
+import authRoutes from "./routes/authRoutes.js";
 import notFound from "./middleware/notFound.js";
 import errorHandler from "./middleware/errorHandler.js";
 
 /**
  * Express application.
  *
- * Deliberately free of business routes: authentication, items, claims and
- * handovers arrive in later phases. `app.js` only wires transport-level
- * concerns so it can be imported by tests without opening a socket.
+ * Wires transport-level concerns plus the auth routes; items, claims and
+ * handovers arrive in later phases. No socket is opened here, so the app can be
+ * imported by tests.
  */
 
 const app = express();
@@ -49,6 +51,9 @@ app.use(
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
+// The refresh token travels in an HttpOnly cookie, never in a JSON body.
+app.use(cookieParser());
+
 // General rate limit for the API surface. Health checks are exempt so uptime
 // monitors are never throttled.
 app.use(
@@ -67,6 +72,7 @@ app.use(
 );
 
 app.use("/api/health", healthRoutes);
+app.use("/api/auth", authRoutes);
 
 // 404 for anything else, then the single error handler.
 app.use(notFound);
