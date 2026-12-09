@@ -2,6 +2,7 @@ import http from "node:http";
 import app from "./app.js";
 import { config } from "./config/env.js";
 import { connectDatabase, disconnectDatabase } from "./config/db.js";
+import { ensureIndexes } from "./config/indexes.js";
 
 /**
  * Process entry point: connect to MongoDB, then start HTTP. Both the server and
@@ -50,6 +51,20 @@ async function start() {
   } catch (error) {
     console.error("[api] startup aborted: could not connect to MongoDB:", error?.message ?? error);
     console.error("[api] check MONGODB_URI in server/.env and that your Atlas IP allowlist includes this machine");
+    process.exit(1);
+  }
+
+  // The unique indexes are the only guard against duplicate emails, reference
+  // tags, active claims, handover records and refresh-token hashes. If one is
+  // missing, refuse to serve requests instead of accepting corrupt writes.
+  try {
+    await ensureIndexes();
+  } catch (error) {
+    console.error("[api] startup aborted:", error?.message ?? error);
+    console.error(
+      "[api] refusing to accept requests without the indexes that protect data integrity",
+    );
+    await disconnectDatabase().catch(() => {});
     process.exit(1);
   }
 

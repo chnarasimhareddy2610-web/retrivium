@@ -14,6 +14,16 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 // instead of silently truncating it.
 const PASSWORD_MAX_LENGTH = 72;
 
+// A character limit is not a byte limit: 40 accented letters are 80 UTF-8
+// bytes. Registration checks both, because a longer hash input would be
+// truncated and two different passwords could then authenticate as equal.
+// Login keeps the character limit only, so an account created before this
+// check can still sign in with its original password.
+const PASSWORD_MAX_BYTES = 72;
+
+const withinPasswordByteLimit = (password) =>
+  Buffer.byteLength(password, "utf8") <= PASSWORD_MAX_BYTES;
+
 const emailField = z
   .string({ error: "Email is required." })
   .trim()
@@ -34,7 +44,10 @@ export const registerSchema = z
     password: z
       .string({ error: "Password is required." })
       .min(8, "Password must be at least 8 characters.")
-      .max(PASSWORD_MAX_LENGTH, `Password must be at most ${PASSWORD_MAX_LENGTH} characters.`),
+      .max(PASSWORD_MAX_LENGTH, `Password must be at most ${PASSWORD_MAX_LENGTH} characters.`)
+      .refine(withinPasswordByteLimit, {
+        message: `Password must be at most ${PASSWORD_MAX_BYTES} bytes (accented and emoji characters use more than one byte).`,
+      }),
     studentId: optionalText(32, "Student ID must be at most 32 characters."),
     department: optionalText(80, "Department must be at most 80 characters."),
     year: optionalText(20, "Year must be at most 20 characters."),

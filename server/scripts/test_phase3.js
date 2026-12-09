@@ -317,6 +317,8 @@ async function main() {
   const { default: Item } = await import("../models/Item.js");
   const { issueAccessToken } = await import("../utils/tokens.js");
   const { cloudinaryConfigured } = await import("../utils/cloudinary.js");
+  const { ensureIndexes, missingRequiredIndexes, readModelIndexes, REQUIRED_UNIQUE_INDEXES } =
+    await import("../config/indexes.js");
 
   activeMongoose = mongoose;
 
@@ -363,6 +365,7 @@ async function main() {
         body: json,
         text,
         contentType: response.headers.get("content-type") ?? "",
+        headers: response.headers,
         requestLine: `${method} ${requestPath}`,
       };
     }
@@ -430,6 +433,8 @@ async function main() {
 
     let itemCounter = 0;
     const insertedItems = [];
+    // Fixtures this run removes on purpose (deleted-item scenarios).
+    const deletedFixtureItems = new Set();
     async function createItemAs(user, overrides = {}) {
       itemCounter += 1;
       const token = user === studentA ? tokenA : user === studentB ? tokenB : tokenSecurity;
@@ -1055,6 +1060,984 @@ async function main() {
       assert.equal(tags.size, responses.length, "reference tags must be unique");
     });
 
+    console.log("\nSecurity Desk handover\n");
+
+    const admin = await seedUser("admin", "admin");
+    const tokenAdmin = issueAccessToken(admin);
+
+    // Each handover scenario gets its own item: the active-claim unique index
+    // allows one live claim per (item, claimant) pair.
+    const itemHandover = await createItemAs(studentA, { status: "found" });
+    const itemWrongReceiver = await createItemAs(studentA, { status: "found" });
+    const itemPendingClaim = await createItemAs(studentA, { status: "found" });
+    const itemRejectedClaim = await createItemAs(studentA, { status: "found" });
+    const itemStudentAttempt = await createItemAs(studentA, { status: "found" });
+    const itemAdminHandover = await createItemAs(studentA, { status: "found" });
+    const itemRollback = await createItemAs(studentA, { status: "found" });
+    const itemRace = await createItemAs(studentA, { status: "found" });
+
+    async function claimAs(item, claimantUser) {
+      const token = claimantUser === studentA ? tokenA : tokenB;
+      const response = await api("POST", "/api/claims", {
+        token,
+        body: { itemId: item.id, notes: validNotes },
+      });
+      expectStatus(response, 201);
+      const claimId = response.body.data.claim.id;
+      trackId("claims", claimId);
+      return claimId;
+    }
+
+    async function approve(claimId) {
+      const response = await api("POST", `/api/claims/${claimId}/approve`, {
+        token: tokenSecurity,
+      });
+      expectStatus(response, 200);
+      assert.equal(response.body?.data?.claim?.status, "approved");
+    }
+
+    function requestHandover(itemId, body, token = tokenSecurity) {
+      return api("POST", `/api/security/items/${itemId}/handover`, { token, body });
+    }
+
+    const claimHandover = await claimAs(itemHandover, studentB);
+    await approve(claimHandover);
+
+    const claimWrongReceiver = await claimAs(itemWrongReceiver, studentB);
+    await approve(claimWrongReceiver);
+
+    const claimPending = await claimAs(itemPendingClaim, studentB);
+
+    const claimRejected = await claimAs(itemRejectedClaim, studentB);
+    {
+      const rejection = await api("POST", `/api/claims/${claimRejected}/reject`, {
+        token: tokenSecurity,
+        body: { rejectionReason: "The evidence does not match this item." },
+      });
+      expectStatus(rejection, 200);
+    }
+
+    const claimStudentAttempt = await claimAs(itemStudentAttempt, studentB);
+    await approve(claimStudentAttempt);
+
+    const claimAdminHandover = await claimAs(itemAdminHandover, studentB);
+    await approve(claimAdminHandover);
+
+    const claimRollback = await claimAs(itemRollback, studentB);
+    await approve(claimRollback);
+
+    const claimRace = await claimAs(itemRace, studentB);
+    await approve(claimRace);
+
+    const handoverNotifications = db.collection("notifications");
+    const oid = (value) => new activeMongoose.Types.ObjectId(value);
+
+    await test("security completes a handover for an approved claim (201)", async () => {
+      const response = await requestHandover(itemHandover.id, {
+        claimId: claimHandover,
+        receiverId: String(studentB._id),
+        notes: "Student ID card checked at the desk.",
+      });
+      expectStatus(response, 201);
+
+      const handover = response.body?.data?.handover;
+      assert.ok(handover?.id, `no handover id ${clip(response.text)}`);
+      assert.equal(handover.itemId, itemHandover.id);
+      assert.equal(handover.claimId, claimHandover);
+      assert.equal(handover.receiverId, String(studentB._id));
+      assert.equal(handover.receiver?.id, String(studentB._id));
+      assert.equal(handover.performedBy, String(security._id));
+      assert.equal(handover.performer?.role, "security");
+      assert.equal(handover.item?.status, "resolved");
+      assert.equal(handover.item?.recoveryState, "handed_over");
+      assert.equal(handover.notes, "Student ID card checked at the desk.");
+      assert.ok(handover.handedOverAt, "handedOverAt must be stored");
+    });
+
+    await test("the handover is persisted atomically (item, record, notification)", async () => {
+      const storedItem = await db.collection("items").findOne({ _id: oid(itemHandover.id) });
+      assert.equal(storedItem?.status, "resolved");
+      assert.equal(storedItem?.recoveryState, "handed_over");
+      assert.ok(storedItem?.resolvedAt instanceof Date, "resolvedAt must be a stored date");
+
+      const records = await db
+        .collection("handoverrecords")
+        .find({ itemId: oid(itemHandover.id) })
+        .toArray();
+      assert.equal(records.length, 1, "exactly one handover record must exist");
+      assert.equal(String(records[0].claimId), claimHandover);
+      assert.equal(String(records[0].receiverId), String(studentB._id));
+      assert.equal(String(records[0].performedBy), String(security._id));
+      assert.equal(records[0].notes, "Student ID card checked at the desk.");
+
+      const notices = await handoverNotifications
+        .find({ relatedItemId: oid(itemHandover.id), type: "item_handed_over" })
+        .toArray();
+      assert.equal(notices.length, 1, "exactly one handover notification must exist");
+      assert.equal(String(notices[0].userId), String(studentB._id));
+      assert.equal(String(notices[0].relatedClaimId), claimHandover);
+    });
+
+    await test("an admin can also complete a handover (201)", async () => {
+      const response = await requestHandover(
+        itemAdminHandover.id,
+        { claimId: claimAdminHandover, receiverId: String(studentB._id) },
+        tokenAdmin,
+      );
+      expectStatus(response, 201);
+      assert.equal(response.body?.data?.handover?.performedBy, String(admin._id));
+      assert.equal(response.body?.data?.handover?.performer?.role, "admin");
+    });
+
+    await test("a receiver who is not the approved claimant is refused (403)", async () => {
+      const response = await requestHandover(itemWrongReceiver.id, {
+        claimId: claimWrongReceiver,
+        receiverId: String(admin._id),
+      });
+      expectErrorBody(response, {
+        status: 403,
+        message: "Receiver must be the approved claimant.",
+      });
+
+      const storedItem = await db.collection("items").findOne({ _id: oid(itemWrongReceiver.id) });
+      assert.equal(storedItem.status, "found", "a refused handover must not resolve the item");
+      assert.equal(
+        await db.collection("handoverrecords").countDocuments({ itemId: oid(itemWrongReceiver.id) }),
+        0,
+        "a refused handover must not write a record",
+      );
+    });
+
+    await test("a pending claim cannot be handed over (400)", async () => {
+      const response = await requestHandover(itemPendingClaim.id, {
+        claimId: claimPending,
+        receiverId: String(studentB._id),
+      });
+      expectErrorBody(response, {
+        status: 400,
+        message: "No approved claim exists for this item.",
+      });
+
+      const storedItem = await db.collection("items").findOne({ _id: oid(itemPendingClaim.id) });
+      assert.equal(storedItem.status, "found");
+      assert.equal(
+        await db.collection("notifications").countDocuments({
+          relatedItemId: oid(itemPendingClaim.id),
+          type: "item_handed_over",
+        }),
+        0,
+      );
+    });
+
+    await test("a rejected claim cannot be handed over (400)", async () => {
+      const response = await requestHandover(itemRejectedClaim.id, {
+        claimId: claimRejected,
+        receiverId: String(studentB._id),
+      });
+      expectErrorBody(response, {
+        status: 400,
+        message: "No approved claim exists for this item.",
+      });
+      assert.equal(
+        await db.collection("handoverrecords").countDocuments({ itemId: oid(itemRejectedClaim.id) }),
+        0,
+      );
+    });
+
+    await test("a duplicate handover is refused and writes no second record", async () => {
+      const response = await requestHandover(itemHandover.id, {
+        claimId: claimHandover,
+        receiverId: String(studentB._id),
+      });
+      expectStatus(response, 400);
+      assert.equal(response.body?.success, false);
+      assert.match(
+        String(response.body?.error?.message),
+        /already been handed over|not a found item/,
+        clip(response.text),
+      );
+
+      assert.equal(
+        await db.collection("handoverrecords").countDocuments({ itemId: oid(itemHandover.id) }),
+        1,
+        "a duplicate handover must not create a second record",
+      );
+      assert.equal(
+        await handoverNotifications.countDocuments({
+          relatedItemId: oid(itemHandover.id),
+          type: "item_handed_over",
+        }),
+        1,
+        "a duplicate handover must not create a second notification",
+      );
+    });
+
+    await test("a student cannot complete a handover (403 INSUFFICIENT_ROLE)", async () => {
+      const response = await requestHandover(
+        itemStudentAttempt.id,
+        { claimId: claimStudentAttempt, receiverId: String(studentB._id) },
+        tokenB,
+      );
+      expectErrorBody(response, {
+        status: 403,
+        message: "You do not have access to this resource.",
+        code: "INSUFFICIENT_ROLE",
+      });
+      assert.equal(
+        await db.collection("handoverrecords").countDocuments({ itemId: oid(itemStudentAttempt.id) }),
+        0,
+      );
+    });
+
+    await test("an unauthenticated handover returns 401", async () => {
+      const response = await api("POST", `/api/security/items/${itemStudentAttempt.id}/handover`, {
+        body: { claimId: claimStudentAttempt, receiverId: String(studentB._id) },
+      });
+      expectErrorBody(response, { status: 401, code: "NO_ACCESS_TOKEN" });
+    });
+
+    await test("a malformed item id returns 400 INVALID_IDENTIFIER", async () => {
+      const response = await requestHandover("not-an-object-id", {
+        claimId: claimWrongReceiver,
+        receiverId: String(studentB._id),
+      });
+      expectErrorBody(response, { status: 400, code: "INVALID_IDENTIFIER" });
+    });
+
+    await test("a malformed claim id returns 400 INVALID_IDENTIFIER", async () => {
+      const response = await requestHandover(itemWrongReceiver.id, {
+        claimId: "not-an-object-id",
+        receiverId: String(studentB._id),
+      });
+      expectErrorBody(response, { status: 400, code: "INVALID_IDENTIFIER" });
+    });
+
+    await test("a malformed receiver id returns 400 INVALID_IDENTIFIER", async () => {
+      const response = await requestHandover(itemWrongReceiver.id, {
+        claimId: claimWrongReceiver,
+        receiverId: "not-an-object-id",
+      });
+      expectErrorBody(response, { status: 400, code: "INVALID_IDENTIFIER" });
+    });
+
+    await test("a handover for a missing item returns 404", async () => {
+      const response = await requestHandover("000000000000000000000000", {
+        claimId: claimWrongReceiver,
+        receiverId: String(studentB._id),
+      });
+      expectErrorBody(response, { status: 404, message: "Item not found." });
+    });
+
+    // A controlled failure inside the transaction: a unique index on the
+    // handover notification for this one item makes the notification insert
+    // fail after the item was already resolved and the record created. The
+    // index is created and dropped here, so production code needs no hook.
+    await test("a failing notification rolls the whole handover back", async () => {
+      const indexName = "h5_rollback_related_item_unique";
+      const rollbackItemOid = oid(itemRollback.id);
+
+      // The claim-approved notification for the same item already exists, so the
+      // index is unique on (relatedItemId, title): only two "Handover complete"
+      // notices for this one item can collide.
+      await handoverNotifications.createIndex(
+        { relatedItemId: 1, title: 1 },
+        {
+          unique: true,
+          name: indexName,
+          partialFilterExpression: { relatedItemId: rollbackItemOid },
+        },
+      );
+
+      try {
+        await handoverNotifications.insertOne({
+          userId: studentB._id,
+          type: "item_handed_over",
+          title: "Handover complete",
+          message: "Rollback fixture",
+          relatedItemId: rollbackItemOid,
+          relatedClaimId: oid(claimRollback),
+          readAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+
+        const response = await requestHandover(itemRollback.id, {
+          claimId: claimRollback,
+          receiverId: String(studentB._id),
+        });
+
+        assert.equal(response.body?.success, false, clip(response.text));
+        assert.ok(
+          response.status >= 400 && response.status < 500,
+          `expected a controlled failure, got ${response.status} ${clip(response.text)}`,
+        );
+        expectErrorBody(response, { status: 409, code: "DUPLICATE_KEY" });
+
+        const storedItem = await db.collection("items").findOne({ _id: rollbackItemOid });
+        assert.equal(storedItem.status, "found", "the item must not stay resolved");
+        assert.equal(storedItem.recoveryState, "claim_approved");
+        assert.equal(storedItem.resolvedAt, null, "resolvedAt must be rolled back");
+
+        assert.equal(
+          await db.collection("handoverrecords").countDocuments({ itemId: rollbackItemOid }),
+          0,
+          "the handover record must be rolled back",
+        );
+        assert.equal(
+          await handoverNotifications.countDocuments({
+            relatedItemId: rollbackItemOid,
+            type: "item_handed_over",
+          }),
+          1,
+          "only the pre-existing fixture notification may exist",
+        );
+
+        const storedClaim = await db.collection("claims").findOne({ _id: oid(claimRollback) });
+        assert.equal(storedClaim.status, "approved", "the claim must not change");
+      } finally {
+        await handoverNotifications.dropIndex(indexName).catch(() => {});
+      }
+    });
+
+    await test("two concurrent handovers create exactly one record", async () => {
+      const body = { claimId: claimRace, receiverId: String(studentB._id) };
+      const responses = await Promise.all([
+        requestHandover(itemRace.id, body),
+        requestHandover(itemRace.id, body),
+      ]);
+
+      const created = responses.filter((response) => response.status === 201);
+      const refused = responses.filter((response) => response.status !== 201);
+
+      assert.equal(created.length, 1, `expected one 201, got ${responses.map((r) => r.status).join(", ")}`);
+      assert.equal(refused.length, 1, "the second handover must be refused");
+      assert.ok(
+        [400, 409].includes(refused[0].status),
+        `the losing handover must be a controlled 400/409, got ${refused[0].status} ${clip(refused[0].text)}`,
+      );
+
+      assert.equal(
+        await db.collection("handoverrecords").countDocuments({ itemId: oid(itemRace.id) }),
+        1,
+        "concurrent handovers must not create a duplicate record",
+      );
+      assert.equal(
+        await handoverNotifications.countDocuments({
+          relatedItemId: oid(itemRace.id),
+          type: "item_handed_over",
+        }),
+        1,
+      );
+
+      const storedItem = await db.collection("items").findOne({ _id: oid(itemRace.id) });
+      assert.equal(storedItem.status, "resolved");
+      assert.equal(storedItem.recoveryState, "handed_over");
+    });
+
+    console.log("\nAuth sessions\n");
+
+    /** Read the refresh cookie value from a response, or null. */
+    function readRefreshCookie(response) {
+      const raw = response.headers?.get?.("set-cookie") ?? "";
+      const match = /retrivium_refresh=([^;]*)/.exec(raw);
+      return match && match[1] ? match[1] : null;
+    }
+
+    function cookieHeader(token) {
+      return { cookie: `retrivium_refresh=${token}` };
+    }
+
+    async function loginAs(user) {
+      const response = await api("POST", "/api/auth/login", {
+        body: { email: user.email, password: "H5-test-password" },
+      });
+      expectStatus(response, 200);
+      return response;
+    }
+
+    await test("login sets an HttpOnly cookie and never returns the refresh token in JSON", async () => {
+      const response = await loginAs(studentA);
+      const raw = response.headers.get("set-cookie") ?? "";
+      const token = readRefreshCookie(response);
+
+      assert.ok(token, "a refresh cookie must be set");
+      assert.match(raw, /HttpOnly/i);
+      assert.match(raw, /Path=\/api\/auth/i);
+      assert.match(raw, /SameSite=Lax/i);
+      assert.ok(!/;\s*secure/i.test(raw), "the cookie must not be Secure outside production");
+      assert.ok(response.body?.data?.accessToken, "an access token must be returned");
+      assert.ok(
+        !response.text.includes(token),
+        "the refresh token must never appear in the JSON body",
+      );
+    });
+
+    await test("refresh rotates the token and a replayed token revokes the family", async () => {
+      const login = await loginAs(studentA);
+      const first = readRefreshCookie(login);
+      assert.ok(first, "login must set a refresh cookie");
+
+      const rotated = await api("POST", "/api/auth/refresh", { headers: cookieHeader(first) });
+      expectStatus(rotated, 200);
+      const second = readRefreshCookie(rotated);
+      assert.ok(second && second !== first, "refresh must return a new cookie value");
+      assert.ok(rotated.body?.data?.accessToken, "refresh must return a new access token");
+
+      const replay = await api("POST", "/api/auth/refresh", { headers: cookieHeader(first) });
+      expectErrorBody(replay, { status: 401, code: "REFRESH_TOKEN_REUSED" });
+
+      const afterReplay = await api("POST", "/api/auth/refresh", {
+        headers: cookieHeader(second),
+      });
+      expectErrorBody(afterReplay, { status: 401, code: "REFRESH_TOKEN_REUSED" });
+    });
+
+    await test("logout revokes the refresh session and clears the cookie", async () => {
+      const login = await loginAs(studentB);
+      const token = readRefreshCookie(login);
+      assert.ok(token, "login must set a refresh cookie");
+
+      const logout = await api("POST", "/api/auth/logout", { headers: cookieHeader(token) });
+      expectStatus(logout, 200);
+      assert.match(logout.headers.get("set-cookie") ?? "", /retrivium_refresh=;/);
+
+      const afterLogout = await api("POST", "/api/auth/refresh", {
+        headers: cookieHeader(token),
+      });
+      expectErrorBody(afterLogout, { status: 401, code: "REFRESH_TOKEN_REUSED" });
+    });
+
+    await test("refresh without a cookie returns 401 NO_REFRESH_TOKEN", async () => {
+      const response = await api("POST", "/api/auth/refresh");
+      expectErrorBody(response, { status: 401, code: "NO_REFRESH_TOKEN" });
+      assert.match(response.headers.get("set-cookie") ?? "", /retrivium_refresh=;/);
+    });
+
+    await test("a garbage refresh cookie returns 401 INVALID_REFRESH_TOKEN", async () => {
+      const response = await api("POST", "/api/auth/refresh", {
+        headers: cookieHeader("not-a-jwt"),
+      });
+      expectErrorBody(response, { status: 401, code: "INVALID_REFRESH_TOKEN" });
+    });
+
+    await test("an access token cannot be used as a refresh token", async () => {
+      const login = await loginAs(studentA);
+      const accessToken = login.body?.data?.accessToken;
+      assert.ok(accessToken, "login must return an access token");
+
+      const response = await api("POST", "/api/auth/refresh", {
+        headers: cookieHeader(accessToken),
+      });
+      expectErrorBody(response, { status: 401, code: "INVALID_REFRESH_TOKEN" });
+    });
+
+    await test("registration refuses a client-supplied role (400)", async () => {
+      const email = `h5.${RUN_ID}.escalate@retrivium.test`;
+      const response = await api("POST", "/api/auth/register", {
+        body: {
+          fullName: "H5 Escalate",
+          email,
+          password: "H5-test-password",
+          role: "admin",
+        },
+      });
+      expectErrorBody(response, { status: 400, code: "VALIDATION_ERROR" });
+      assert.ok(
+        response.body?.error?.details?.some((detail) => detail.field === "role"),
+        `expected a "role" detail ${clip(response.text)}`,
+      );
+      assert.equal(await db.collection("users").countDocuments({ email }), 0);
+    });
+
+    await test("a 72-byte password can register and log in", async () => {
+      const email = `h5.${RUN_ID}.bytes-ok@retrivium.test`;
+      const password = "a".repeat(72);
+      assert.equal(Buffer.byteLength(password, "utf8"), 72);
+
+      const registration = await api("POST", "/api/auth/register", {
+        body: { fullName: "H5 Bytes Ok", email, password },
+      });
+      expectStatus(registration, 201);
+      const id = registration.body?.data?.user?.id;
+      assert.ok(id, `registration must return the user id ${clip(registration.text)}`);
+      trackId("users", id);
+
+      const login = await api("POST", "/api/auth/login", { body: { email, password } });
+      expectStatus(login, 200);
+    });
+
+    await test("a password over 72 UTF-8 bytes is rejected at registration", async () => {
+      const email = `h5.${RUN_ID}.bytes-reject@retrivium.test`;
+      // 40 accented letters: 40 characters, 80 UTF-8 bytes.
+      const password = "\u00e9".repeat(40);
+      assert.equal(Buffer.byteLength(password, "utf8"), 80);
+
+      const response = await api("POST", "/api/auth/register", {
+        body: { fullName: "H5 Bytes Reject", email, password },
+      });
+      expectErrorBody(response, { status: 400, code: "VALIDATION_ERROR" });
+      assert.ok(
+        response.body?.error?.details?.some(
+          (detail) => detail.field === "password" && /72 bytes/.test(detail.message),
+        ),
+        `expected a password byte-length detail ${clip(response.text)}`,
+      );
+      assert.equal(
+        await db.collection("users").countDocuments({ email }),
+        0,
+        "a rejected registration must not create an account",
+      );
+    });
+
+    await test("an account created before the byte check can still log in", async () => {
+      const email = `h5.${RUN_ID}.legacy-bytes@retrivium.test`;
+      const password = "\u00e9".repeat(40);
+      const legacy = await User.create({
+        email,
+        passwordHash: await bcrypt.hash(password, 10),
+        fullName: "H5 Legacy Bytes",
+        role: "student",
+      });
+      trackId("users", legacy._id);
+
+      const login = await api("POST", "/api/auth/login", { body: { email, password } });
+      expectStatus(login, 200);
+      assert.equal(login.body?.data?.user?.email, email);
+    });
+
+    console.log("\nClaim review integrity\n");
+
+    const studentC = await seedUser("student-c", "student");
+    const tokenC = issueAccessToken(studentC);
+
+    await test("two concurrent claims create exactly one active claim", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const body = { itemId: item.id, notes: validNotes };
+      const responses = await Promise.all([
+        api("POST", "/api/claims", { token: tokenB, body }),
+        api("POST", "/api/claims", { token: tokenB, body }),
+      ]);
+
+      const created = responses.filter((response) => response.status === 201);
+      const refused = responses.filter((response) => response.status !== 201);
+      assert.equal(
+        created.length,
+        1,
+        `expected one 201, got ${responses.map((response) => response.status).join(",")}`,
+      );
+      assert.equal(refused.length, 1, "the second claim must be refused");
+      assert.equal(refused[0].status, 409);
+      assert.match(
+        String(refused[0].body?.error?.message),
+        /already submitted a claim/,
+        clip(refused[0].text),
+      );
+
+      trackId("claims", created[0].body.data.claim.id);
+      assert.equal(
+        await db.collection("claims").countDocuments({
+          itemId: oid(item.id),
+          claimantId: studentB._id,
+          status: { $in: ["pending", "under_review", "approved"] },
+        }),
+        1,
+        "only one active claim may exist for this claimant and item",
+      );
+    });
+
+    await test("a rejected claim can be filed again", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const first = await claimAs(item, studentB);
+
+      const rejection = await api("POST", `/api/claims/${first}/reject`, {
+        token: tokenSecurity,
+        body: { rejectionReason: "The evidence does not match." },
+      });
+      expectStatus(rejection, 200);
+
+      const second = await claimAs(item, studentB);
+      assert.notEqual(second, first, "a new claim record must be created");
+      assert.equal(
+        await db.collection("claims").countDocuments({
+          itemId: oid(item.id),
+          claimantId: studentB._id,
+          status: "rejected",
+        }),
+        1,
+        "the rejected claim must be kept for the record",
+      );
+    });
+
+    await test("rejecting one claim keeps the stage while another claim is approved", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const approved = await claimAs(item, studentB);
+      const approval = await api("POST", `/api/claims/${approved}/approve`, {
+        token: tokenSecurity,
+      });
+      expectStatus(approval, 200);
+
+      const second = await api("POST", "/api/claims", {
+        token: tokenC,
+        body: { itemId: item.id, notes: validNotes },
+      });
+      expectStatus(second, 201);
+      const secondId = second.body.data.claim.id;
+      trackId("claims", secondId);
+
+      const firstState = await db.collection("items").findOne({ _id: oid(item.id) });
+      assert.equal(firstState.recoveryState, "claim_approved", "approval must set the stage");
+
+      const rejection = await api("POST", `/api/claims/${secondId}/reject`, {
+        token: tokenSecurity,
+        body: { rejectionReason: "The evidence does not match." },
+      });
+      expectStatus(rejection, 200);
+
+      const storedItem = await db.collection("items").findOne({ _id: oid(item.id) });
+      assert.equal(
+        storedItem.recoveryState,
+        "claim_approved",
+        "another approved claim still exists, so the stage must not reset",
+      );
+      const stillApproved = await db.collection("claims").findOne({ _id: oid(approved) });
+      assert.equal(stillApproved.status, "approved");
+      const rejected = await db.collection("claims").findOne({ _id: oid(secondId) });
+      assert.equal(rejected.status, "rejected");
+    });
+
+    await test("rejecting the only claim puts the item back at_security", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const claimId = await claimAs(item, studentB);
+
+      const rejection = await api("POST", `/api/claims/${claimId}/reject`, {
+        token: tokenSecurity,
+        body: { rejectionReason: "Not the same item." },
+      });
+      expectStatus(rejection, 200);
+
+      const storedItem = await db.collection("items").findOne({ _id: oid(item.id) });
+      assert.equal(storedItem.status, "found");
+      assert.equal(storedItem.recoveryState, "at_security");
+    });
+
+    await test("a failed review transaction leaves claim and item unchanged", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const claimId = await claimAs(item, studentB);
+      const claimOid = oid(claimId);
+      const indexName = "h5_review_rollback_claim_unique";
+      const notifications = db.collection("notifications");
+
+      // A unique index on this one claim's notifications makes the write inside
+      // the review transaction fail after the claim and item were updated. The
+      // index exists only for this test and is dropped in `finally`.
+      await notifications.createIndex(
+        { relatedClaimId: 1, type: 1 },
+        { unique: true, name: indexName, partialFilterExpression: { relatedClaimId: claimOid } },
+      );
+
+      try {
+        await notifications.insertOne({
+          userId: studentB._id,
+          type: "claim_approved",
+          title: "Claim approved",
+          message: "Rollback fixture",
+          relatedItemId: oid(item.id),
+          relatedClaimId: claimOid,
+          readAt: null,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+
+        const response = await api("POST", `/api/claims/${claimId}/approve`, {
+          token: tokenSecurity,
+        });
+        expectErrorBody(response, { status: 409, code: "DUPLICATE_KEY" });
+
+        const storedClaim = await db.collection("claims").findOne({ _id: claimOid });
+        assert.equal(storedClaim.status, "pending", "the decision must be rolled back");
+        assert.equal(storedClaim.reviewedBy, null);
+        assert.equal(storedClaim.reviewedAt, null);
+
+        const storedItem = await db.collection("items").findOne({ _id: oid(item.id) });
+        assert.equal(storedItem.status, "found");
+        assert.equal(
+          storedItem.recoveryState,
+          "at_security",
+          "the item stage must be rolled back with the claim",
+        );
+        assert.equal(
+          await notifications.countDocuments({ relatedClaimId: claimOid, type: "claim_approved" }),
+          1,
+          "only the pre-existing fixture notification may exist",
+        );
+      } finally {
+        await notifications.dropIndex(indexName).catch(() => {});
+      }
+    });
+
+    await test("two concurrent approvals store one decision and one notification", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const claimId = await claimAs(item, studentB);
+      const path = `/api/claims/${claimId}/approve`;
+
+      const responses = await Promise.all([
+        api("POST", path, { token: tokenSecurity }),
+        api("POST", path, { token: tokenSecurity }),
+      ]);
+
+      const approved = responses.filter((response) => response.status === 200);
+      const refused = responses.filter((response) => response.status !== 200);
+      assert.equal(
+        approved.length,
+        1,
+        `expected one 200, got ${responses.map((response) => response.status).join(",")}`,
+      );
+      assert.ok(
+        [400, 409].includes(refused[0].status),
+        `the losing review must be 400/409, got ${refused[0].status} ${clip(refused[0].text)}`,
+      );
+
+      const stored = await db.collection("claims").findOne({ _id: oid(claimId) });
+      assert.equal(stored.status, "approved");
+      assert.equal(
+        await db
+          .collection("notifications")
+          .countDocuments({ relatedClaimId: oid(claimId), type: "claim_approved" }),
+        1,
+        "exactly one approval notification may exist",
+      );
+    });
+
+    await test("approve and reject racing cannot leave contradictory state", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const claimId = await claimAs(item, studentB);
+      const path = `/api/claims/${claimId}`;
+
+      const [approveResponse, rejectResponse] = await Promise.all([
+        api("POST", `${path}/approve`, { token: tokenSecurity }),
+        api("POST", `${path}/reject`, {
+          token: tokenSecurity,
+          body: { rejectionReason: "Race probe." },
+        }),
+      ]);
+
+      const winners = [approveResponse, rejectResponse].filter((response) => response.status === 200);
+      assert.equal(
+        winners.length,
+        1,
+        `exactly one decision may win: ${approveResponse.status}/${rejectResponse.status}`,
+      );
+
+      const stored = await db.collection("claims").findOne({ _id: oid(claimId) });
+      assert.ok(["approved", "rejected"].includes(stored.status), `stored status ${stored.status}`);
+
+      const approvals = await db
+        .collection("notifications")
+        .countDocuments({ relatedClaimId: oid(claimId), type: "claim_approved" });
+      const rejections = await db
+        .collection("notifications")
+        .countDocuments({ relatedClaimId: oid(claimId), type: "claim_rejected" });
+
+      assert.equal(approvals + rejections, 1, "one decision must produce exactly one notification");
+      assert.equal(approvals, stored.status === "approved" ? 1 : 0);
+      assert.equal(rejections, stored.status === "rejected" ? 1 : 0);
+
+      const storedItem = await db.collection("items").findOne({ _id: oid(item.id) });
+      assert.equal(storedItem.status, "found");
+      assert.equal(
+        storedItem.recoveryState,
+        stored.status === "approved" ? "claim_approved" : "at_security",
+      );
+    });
+
+    await test("rejecting a claim on a resolved item does not regress its stage", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const claimId = await claimAs(item, studentB);
+
+      const resolved = await api("PATCH", `/api/items/${item.id}`, {
+        token: tokenSecurity,
+        body: { status: "resolved" },
+      });
+      expectStatus(resolved, 200);
+
+      const rejection = await api("POST", `/api/claims/${claimId}/reject`, {
+        token: tokenSecurity,
+        body: { rejectionReason: "The item is already closed." },
+      });
+      expectStatus(rejection, 200);
+
+      const storedItem = await db.collection("items").findOne({ _id: oid(item.id) });
+      assert.equal(storedItem.status, "resolved");
+      assert.equal(
+        storedItem.recoveryState,
+        null,
+        "a resolved item must not carry a custody stage, and a rejection must not add one",
+      );
+    });
+
+    await test("a claim for a resolved item cannot be approved", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const claimId = await claimAs(item, studentB);
+
+      const resolved = await api("PATCH", `/api/items/${item.id}`, {
+        token: tokenSecurity,
+        body: { status: "resolved" },
+      });
+      expectStatus(resolved, 200);
+
+      const response = await api("POST", `/api/claims/${claimId}/approve`, {
+        token: tokenSecurity,
+      });
+      expectErrorBody(response, {
+        status: 400,
+        message: "Item is not eligible for approval.",
+      });
+
+      const stored = await db.collection("claims").findOne({ _id: oid(claimId) });
+      assert.equal(stored.status, "pending");
+    });
+
+    await test("a claim whose item was deleted cannot be approved (no 500)", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const claimId = await claimAs(item, studentB);
+      await db.collection("items").deleteOne({ _id: oid(item.id) });
+      deletedFixtureItems.add(item.id);
+
+      const response = await api("POST", `/api/claims/${claimId}/approve`, {
+        token: tokenSecurity,
+      });
+      assert.ok(
+        response.status >= 400 && response.status < 500,
+        `expected a controlled 4xx, got ${response.status} ${clip(response.text)}`,
+      );
+      assert.equal(response.body?.success, false);
+
+      const stored = await db.collection("claims").findOne({ _id: oid(claimId) });
+      assert.equal(stored.status, "pending");
+    });
+
+    await test("a claim whose claimant was deleted cannot be approved (no 500)", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const created = await api("POST", "/api/claims", {
+        token: tokenC,
+        body: { itemId: item.id, notes: validNotes },
+      });
+      expectStatus(created, 201);
+      trackId("claims", created.body.data.claim.id);
+
+      await db.collection("users").deleteOne({ _id: studentC._id });
+
+      const response = await api("POST", `/api/claims/${created.body.data.claim.id}/approve`, {
+        token: tokenSecurity,
+      });
+      expectErrorBody(response, {
+        status: 400,
+        message: "This claim has no claimant account.",
+      });
+    });
+
+    await test("rejection feedback over 1000 characters returns 400", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const claimId = await claimAs(item, studentB);
+
+      const response = await api("POST", `/api/claims/${claimId}/reject`, {
+        token: tokenSecurity,
+        body: { rejectionReason: "x".repeat(1001) },
+      });
+      expectErrorBody(response, { status: 400, code: "VALIDATION_ERROR" });
+      assert.ok(
+        response.body?.error?.details?.some((detail) => detail.field === "rejectionReason"),
+        `expected a "rejectionReason" detail ${clip(response.text)}`,
+      );
+
+      const stored = await db.collection("claims").findOne({ _id: oid(claimId) });
+      assert.equal(stored.status, "pending");
+    });
+
+    await test("combined evidence over 4000 characters is rejected", async () => {
+      const item = await createItemAs(studentA, { status: "found" });
+      const response = await api("POST", "/api/claims", {
+        token: tokenB,
+        body: {
+          itemId: item.id,
+          notes: "n".repeat(1999),
+          distinguishingFeatures: "d".repeat(1000),
+          knownContents: "k".repeat(1000),
+          contextDetails: "c".repeat(1000),
+        },
+      });
+
+      expectErrorBody(response, { status: 400 });
+      assert.match(String(response.body?.error?.message), /too long/);
+      assert.equal(
+        await db.collection("claims").countDocuments({ itemId: oid(item.id) }),
+        0,
+        "oversized evidence must never be stored",
+      );
+    });
+
+    console.log("\nStartup index guard\n");
+
+    await test("every required unique index exists with its expected key", async () => {
+      await ensureIndexes();
+      const indexesByModel = await readModelIndexes();
+      const missing = missingRequiredIndexes(REQUIRED_UNIQUE_INDEXES, indexesByModel);
+      assert.deepEqual(missing, [], `missing required indexes: ${missing.join("; ")}`);
+    });
+
+    await test("the claim unique index keeps its active-status partial filter", async () => {
+      const indexesByModel = await readModelIndexes();
+      const claimIndex = (indexesByModel.Claim ?? []).find(
+        (index) => index.unique === true && index.key?.itemId === 1 && index.key?.claimantId === 1,
+      );
+      assert.ok(claimIndex, "the partial unique claim index must exist");
+      const statuses = [...(claimIndex.partialFilterExpression?.status?.$in ?? [])].sort();
+      assert.deepEqual(statuses, ["approved", "pending", "under_review"]);
+    });
+
+    await test("verification rejects a required index that is missing or not unique", async () => {
+      const indexesByModel = await readModelIndexes();
+      const spec = [{ model: "User", key: { email: 1 } }];
+
+      const withoutEmail = {
+        ...indexesByModel,
+        User: (indexesByModel.User ?? []).filter((index) => index.name !== "email_1"),
+      };
+      assert.match(
+        missingRequiredIndexes(spec, withoutEmail).join("; "),
+        /User: no unique index on email:1/,
+        "a missing unique email index must be reported",
+      );
+
+      const notUnique = {
+        ...indexesByModel,
+        User: (indexesByModel.User ?? []).map((index) =>
+          index.name === "email_1" ? { ...index, unique: false } : index,
+        ),
+      };
+      assert.match(
+        missingRequiredIndexes(spec, notUnique).join("; "),
+        /User: no unique index on email:1/,
+        "a non-unique email index must not satisfy the check",
+      );
+    });
+
+    await test("server.js verifies indexes before listening and exits non-zero on failure", async () => {
+      const { readFileSync } = await import("node:fs");
+      const source = readFileSync(path.join(serverRoot, "server.js"), "utf8");
+      const verifyAt = source.indexOf("await ensureIndexes()");
+      const listenAt = source.indexOf("server.listen(");
+
+      assert.ok(verifyAt > -1, "server.js must call ensureIndexes()");
+      assert.ok(listenAt > -1, "server.js must call server.listen()");
+      assert.ok(verifyAt < listenAt, "indexes must be verified before the server listens");
+
+      const guard = source.slice(verifyAt, listenAt);
+      assert.match(guard, /catch \(error\)/, "the index check must be guarded");
+      assert.match(guard, /process\.exit\(1\)/, "a failed index check must exit non-zero");
+      assert.match(guard, /disconnectDatabase/, "startup must close the database on abort");
+    });
+
     console.log("\nPersistence checks\n");
 
     await test("the API stored exactly the fixture items", async () => {
@@ -1062,7 +2045,18 @@ async function main() {
         .collection("items")
         .find({ _id: { $in: trackedIds.items } })
         .toArray();
-      assert.equal(stored.length, insertedItems.length);
+      assert.equal(
+        stored.length,
+        insertedItems.length - deletedFixtureItems.size,
+        "only fixtures this run deleted on purpose may be missing",
+      );
+      for (const id of deletedFixtureItems) {
+        assert.equal(
+          await db.collection("items").countDocuments({ _id: oid(id) }),
+          0,
+          "a deleted fixture must stay deleted",
+        );
+      }
       for (const item of stored) {
         assert.ok(
           String(item.name).startsWith(`H5 ${RUN_ID}`),

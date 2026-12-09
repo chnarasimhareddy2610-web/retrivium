@@ -293,6 +293,17 @@ async function updateItem(id, data, user) {
     }
   }
 
+  // Mirrors the Supabase items_recovery_guard trigger: resolving an item
+  // outside the handover flow must not leave a stale custody stage behind, or
+  // a resolved item would still read "Held by Security". The handover service
+  // sets `handed_over` in its own transaction and is not affected.
+  if (allowedUpdates.status === "resolved") {
+    const stage = allowedUpdates.recoveryState ?? item.recoveryState;
+    if (stage === "at_security" || stage === "claim_approved") {
+      allowedUpdates.recoveryState = null;
+    }
+  }
+
   if (Object.keys(allowedUpdates).length === 0) {
     throw ApiError.badRequest("No valid fields to update.");
   }

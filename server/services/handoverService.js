@@ -3,13 +3,30 @@ import Item from "../models/Item.js";
 import Claim from "../models/Claim.js";
 import HandoverRecord from "../models/HandoverRecord.js";
 import ApiError from "../utils/ApiError.js";
+import { runInTransaction } from "../utils/transaction.js";
 import { createHandoverNotification } from "../utils/notifications.js";
 
+/**
+ * Complete a handover.
+ *
+ * The whole decision is one multi-document write: the item is resolved, the
+ * handover record is created and the claimant is notified. Every write runs in
+ * a single transaction on one session, so a partial failure cannot leave an
+ * item resolved without a record, or a notification for a handover that was
+ * rolled back.
+ *
+ * Two concurrency rules back the transaction up:
+ * - the item is resolved with a conditional update, so a second handover of
+ *   the same item matches no document and fails instead of writing again;
+ * - `HandoverRecord.itemId` is unique, so even a racing insert cannot create a
+ *   duplicate record.
+ *
+ * A concurrent writer makes MongoDB abort one of the transactions with a
+ * `TransientTransactionError` label. `runInTransaction` retries that a bounded
+ * number of times.
+ */
 async function performHandover(itemId, claimId, receiverId, performerId, notes = null) {
-  const session = await mongoose.startSession();
-  session.startTransaction();
-
-  try {
+  const handoverId = await runInTransaction(async (session) => {
     const item = await Item.findById(itemId).session(session).lean();
     if (!item) {
       throw ApiError.notFound("Item not found.");
@@ -48,12 +65,28 @@ async function performHandover(itemId, claimId, receiverId, performerId, notes =
       throw ApiError.badRequest("No approved claim exists for this item.");
     }
 
+    // A deleted or unpopulated claimant would otherwise crash on `.equals()`
+    // below and surface as an opaque 500.
+    if (!claim.claimantId?._id) {
+      throw ApiError.badRequest("The approved claim has no claimant account.");
+    }
+
     if (!receiverId) {
       throw ApiError.badRequest("Receiver ID is required.");
     }
 
+    if (!mongoose.isValidObjectId(receiverId)) {
+      throw ApiError.badRequest('"receiverId" is not a valid id.', {
+        code: "INVALID_IDENTIFIER",
+      });
+    }
+
     if (!claim.claimantId._id.equals(receiverId)) {
       throw ApiError.forbidden("Receiver must be the approved claimant.");
+    }
+
+    if (!performerId) {
+      throw ApiError.badRequest("Performer ID is required.");
     }
 
     const existingHandover = await HandoverRecord.findOne({
@@ -63,50 +96,66 @@ async function performHandover(itemId, claimId, receiverId, performerId, notes =
       throw ApiError.conflict("This item has already been handed over.");
     }
 
-    if (!performerId) {
-      throw ApiError.badRequest("Performer ID is required.");
+    const handedOverAt = new Date();
+
+    // Conditional resolve: only an item that is still `found` and not already
+    // handed over can be moved. A concurrent handover leaves this update with
+    // no matching document, so no second record is written.
+    const resolvedItem = await Item.findOneAndUpdate(
+      {
+        _id: itemId,
+        status: "found",
+        recoveryState: { $ne: "handed_over" },
+      },
+      {
+        $set: {
+          status: "resolved",
+          recoveryState: "handed_over",
+          resolvedAt: handedOverAt,
+        },
+      },
+      { session, returnDocument: "after" },
+    );
+
+    if (!resolvedItem) {
+      throw ApiError.conflict("This item has already been handed over.");
     }
 
-    const handoverRecord = await HandoverRecord.create([{
-      itemId,
-      claimId: claim._id,
-      receiverId,
-      performedBy: performerId,
-      handedOverAt: new Date(),
-      notes: notes ? String(notes).trim().slice(0, 500) : null,
-    }], { session });
+    const [handoverRecord] = await HandoverRecord.create(
+      [
+        {
+          itemId,
+          claimId: claim._id,
+          receiverId,
+          performedBy: performerId,
+          handedOverAt,
+          notes: notes ? String(notes).trim().slice(0, 500) : null,
+        },
+      ],
+      { session },
+    );
 
-    await Item.findByIdAndUpdate(itemId, {
-      $set: {
-        status: "resolved",
-        recoveryState: "handed_over",
-        resolvedAt: new Date(),
-      },
-    }, { session });
-
+    // Inside the session on purpose: a notification must never outlive a
+    // rolled-back handover.
     await createHandoverNotification({
       userId: claim.claimantId._id,
       itemName: item.name,
       relatedItemId: item._id,
       relatedClaimId: claim._id,
+      session,
     });
 
-    await session.commitTransaction();
+    return handoverRecord._id;
+  });
 
-    const fullHandover = await HandoverRecord.findById(handoverRecord[0]._id)
-      .populate("receiverId", "email fullName studentId department year phone role")
-      .populate("performedBy", "email fullName role")
-      .populate("claimId", "status notes")
-      .populate("itemId", "name category status location imagePublicId recoveryState")
-      .lean();
+  const fullHandover = await HandoverRecord.findById(handoverId)
+    .populate("receiverId", "email fullName studentId department year phone role")
+    .populate("performedBy", "email fullName role")
+    .populate("claimId", "status notes")
+    .populate("itemId", "name category status location imagePublicId recoveryState")
+    .lean();
 
-    return serializeHandover(fullHandover);
-  } catch (error) {
-    await session.abortTransaction().catch(() => {});
-    throw error;
-  } finally {
-    session.endSession();
-  }
+  return serializeHandover(fullHandover);
 }
 
 async function getHandoverByItemId(itemId, user = null) {

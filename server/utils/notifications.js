@@ -7,6 +7,13 @@ export const NOTIFICATION_TYPES = Object.freeze([
   "item_report_received",
 ]);
 
+/**
+ * Store one notification.
+ *
+ * `session` is optional. Pass a transaction session when the notification is
+ * part of a larger multi-document write (the handover does) so it is rolled
+ * back together with the rest of the write.
+ */
 async function createNotification({
   userId,
   type,
@@ -14,15 +21,23 @@ async function createNotification({
   message,
   relatedItemId = null,
   relatedClaimId = null,
+  session = null,
 }) {
-  return Notification.create({
-    userId,
-    type,
-    title,
-    message,
-    relatedItemId: relatedItemId || null,
-    relatedClaimId: relatedClaimId || null,
-  });
+  const [notification] = await Notification.create(
+    [
+      {
+        userId,
+        type,
+        title,
+        message,
+        relatedItemId: relatedItemId || null,
+        relatedClaimId: relatedClaimId || null,
+      },
+    ],
+    session ? { session } : {},
+  );
+
+  return notification;
 }
 
 async function createClaimApprovedNotification({
@@ -30,6 +45,7 @@ async function createClaimApprovedNotification({
   itemName,
   relatedItemId,
   relatedClaimId,
+  session = null,
 }) {
   return createNotification({
     userId,
@@ -38,6 +54,7 @@ async function createClaimApprovedNotification({
     message: `Your claim for "${itemName}" was approved — it is ready for handover at the Security Desk.`,
     relatedItemId,
     relatedClaimId,
+    session,
   });
 }
 
@@ -46,6 +63,7 @@ async function createClaimRejectedNotification({
   itemName,
   relatedItemId,
   relatedClaimId,
+  session = null,
 }) {
   return createNotification({
     userId,
@@ -54,6 +72,7 @@ async function createClaimRejectedNotification({
     message: `Your claim for "${itemName}" was rejected by Security.`,
     relatedItemId,
     relatedClaimId,
+    session,
   });
 }
 
@@ -62,6 +81,7 @@ async function createHandoverNotification({
   itemName,
   relatedItemId,
   relatedClaimId,
+  session = null,
 }) {
   return createNotification({
     userId,
@@ -70,6 +90,7 @@ async function createHandoverNotification({
     message: `Your item "${itemName}" was handed over to you at the Security Desk.`,
     relatedItemId,
     relatedClaimId,
+    session,
   });
 }
 

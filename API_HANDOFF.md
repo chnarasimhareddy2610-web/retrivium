@@ -112,6 +112,13 @@ Rules enforced in the service layer (not only in the UI):
 - Claim: cannot claim your own report; found items only; one active claim per item per user.
 - Approve/reject: `security`/`admin` only, and never your own claim.
 - Handover: `security`/`admin` only, only with an approved claim, and the receiver must be that claimant.
+- Review is one transaction: the claim decision, the item custody stage and the claimant notification are written together, and the status change is conditional. Two reviewers (or a double click) produce one decision and one notification; the other request gets `400` or `409`.
+- Approval requires a `found` item that was not handed over. No review can move a resolved or handed-over item back to an earlier stage.
+- A rejected claim can be filed again: the partial unique index covers only `pending`, `under_review` and `approved` claims.
+- Rejecting one claim leaves the item at `claim_approved` when another claim on the same item is still approved. Rejecting the only active claim sets the item to `at_security`. The decision, the item stage and the notification are one transaction. Rejecting writes `rejectionReason` and sets `reviewedBy` and `reviewedAt`.
+- Evidence is capped at 4000 characters after the four fields are combined, and rejection feedback at 1000.
+- Model indexes are created at startup, because Mongoose auto-indexing is off in production. Duplicate emails, reference tags, active claims, handover records and refresh-token hashes depend on them.
+- The five required unique indexes (User email, RefreshSession tokenHash, Item referenceTag, the partial active-claim index, HandoverRecord itemId) are built and then read back from MongoDB. If one is missing or not unique, startup logs the problem, closes the connection and exits with code 1 before the HTTP server listens. Failures of other indexes are logged and the API keeps running.
 
 ## 5. Endpoints
 
@@ -220,10 +227,11 @@ is hidden from other students.
 
 Handover:
 
-- Requires an approved claim for the item (the newest one when `claimId` is omitted).
-- `receiverId` must be the approved claimant, otherwise `403`.
-- Sets the item to `status: "resolved"`, `recoveryState: "handed_over"`, `resolvedAt`, writes the handover record and notifies the claimant, in one transaction.
-- Returns `201`. A second handover for the same item returns `409` (also under a race, because `itemId` is unique).
+- Requires an approved claim for the item (the newest one when `claimId` is omitted). A `pending`, `under_review` or `rejected` claim is refused with `400 No approved claim exists for this item.`
+- `receiverId` must be the approved claimant, otherwise `403`. A malformed id is a `400 INVALID_IDENTIFIER`.
+- Sets the item to `status: "resolved"`, `recoveryState: "handed_over"`, `resolvedAt`, writes the handover record and notifies the claimant, in one transaction. The notification is written on the same session, so a failure anywhere rolls back all three writes.
+- Resolving the item is a conditional update (`status: "found"` and not already handed over). Two concurrent requests therefore produce one `201` and one refusal, never two records. MongoDB transient transaction errors are retried up to 3 times.
+- Returns `201`. A second handover for a resolved item returns `400 Item is not a found item awaiting handover.`; `409` is returned when a record already exists or two requests race.
 - **Transactions need a replica set.** MongoDB Atlas provides one; a standalone local `mongod` does not, and handover fails there.
 
 ### Notifications
@@ -283,8 +291,9 @@ npm run dev            # http://localhost:5000
 npm test               # needs NODE_ENV=test and TEST_MONGODB_URI
 ```
 
-`npm test` runs HTTP integration tests (54 cases, 1 skipped while Cloudinary is
-not configured). It refuses to start unless `NODE_ENV=test`,
+`npm test` runs HTTP integration tests (96 cases, 1 skipped while Cloudinary is
+not configured). The run needs a replica set so claim and handover reviews can
+use transactions. It refuses to start unless `NODE_ENV=test`,
 `TEST_MONGODB_URI` is set and the database name is exactly `retrivium_test`. It
 deletes only the ids it created.
 
