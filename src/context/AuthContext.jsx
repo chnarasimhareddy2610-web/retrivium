@@ -1,8 +1,58 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useEffect, useState } from "react";
-import { supabase } from "../lib/supabaseClient";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  apiRequest,
+  clearAccessToken,
+  onAuthExpired,
+  refreshAccessToken,
+  setAccessToken,
+} from "../lib/apiClient";
+import { normalizeRole } from "../lib/roleUtils";
+
+/**
+ * Authentication context backed by the Express API.
+ *
+ * Public interface is unchanged for existing consumers:
+ *   user, session, profile, loading, signIn, signUp, signOut
+ *
+ * `user` keeps a `user_metadata` shim (full_name/role) because several existing
+ * components read Supabase-style metadata; `profile` maps the MongoDB user onto
+ * the snake_case profile contract those components already use.
+ */
 
 const AuthContext = createContext(null);
+
+function toUser(raw) {
+  if (!raw) return null;
+  const role = normalizeRole(raw.role) || "student";
+
+  return {
+    id: raw.id,
+    email: raw.email,
+    role,
+    fullName: raw.fullName ?? null,
+    user_metadata: {
+      full_name: raw.fullName ?? null,
+      role,
+    },
+  };
+}
+
+function toProfile(raw) {
+  if (!raw) return null;
+
+  return {
+    id: raw.id,
+    full_name: raw.fullName ?? null,
+    email: raw.email ?? null,
+    student_id: raw.studentId ?? null,
+    department: raw.department ?? null,
+    year: raw.year ?? null,
+    phone: raw.phone ?? null,
+    avatar_url: raw.avatarUrl ?? null,
+    role: normalizeRole(raw.role) || "student",
+  };
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -10,92 +60,94 @@ export function AuthProvider({ children }) {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const fetchProfile = async (userId) => {
-    try {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("*")
-        .eq("id", userId)
-        .maybeSingle();
-
-      if (error) {
-        console.error("Error fetching profile:", error);
-      } else {
-        setProfile(data);
-      }
-    } catch (err) {
-      console.error("Unexpected error fetching profile:", err);
-    }
-  };
-
-  useEffect(() => {
-    // 1. Get initial session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        fetchProfile(session.user.id);
-      }
-      setLoading(false);
-    });
-
-    // 2. Listen to auth changes
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-
-      if (session?.user) {
-        await fetchProfile(session.user.id);
-      } else {
-        setProfile(null);
-      }
-      setLoading(false);
-    });
-
-    return () => {
-      subscription.unsubscribe();
-    };
+  const clearSession = useCallback(() => {
+    clearAccessToken();
+    setUser(null);
+    setSession(null);
+    setProfile(null);
   }, []);
 
-  const signIn = async ({ email, password }) => {
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
+  const applySession = useCallback((data) => {
+    if (data?.accessToken) setAccessToken(data.accessToken);
+
+    const nextUser = toUser(data?.user);
+    setUser(nextUser);
+    setProfile(toProfile(data?.user));
+    setSession(nextUser ? { user: nextUser } : null);
+  }, []);
+
+  // Session restoration: the HttpOnly refresh cookie is the only persisted
+  // credential, so a reload exchanges it for a fresh in-memory access token.
+  useEffect(() => {
+    let active = true;
+
+    const unsubscribe = onAuthExpired(() => {
+      if (!active) return;
+      clearSession();
+      setLoading(false);
     });
-    if (error) throw error;
-    return data;
-  };
 
-  const signUp = async ({ email, password, fullName }) => {
-    const { data, error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          full_name: fullName,
-        },
-      },
-    });
-    if (error) throw error;
-    return data;
-  };
+    (async () => {
+      try {
+        const data = await refreshAccessToken();
+        if (active) applySession(data);
+      } catch {
+        // Not signed in (or the session expired): nothing to restore.
+        if (active) clearSession();
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
 
-  const signOut = async () => {
-    const { error } = await supabase.auth.signOut();
-    if (error) throw error;
-  };
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [applySession, clearSession]);
 
-  const value = {
-    user,
-    session,
-    profile,
-    loading,
-    signIn,
-    signUp,
-    signOut,
-  };
+  const signIn = useCallback(
+    async ({ email, password }) => {
+      const payload = await apiRequest("/api/auth/login", {
+        method: "POST",
+        body: { email, password },
+        auth: false,
+      });
+
+      applySession(payload.data);
+      return payload.data;
+    },
+    [applySession],
+  );
+
+  const signUp = useCallback(
+    async ({ email, password, fullName }) => {
+      // Public registration always creates a student account (server-side rule).
+      const payload = await apiRequest("/api/auth/register", {
+        method: "POST",
+        body: { fullName, email, password },
+        auth: false,
+      });
+
+      applySession(payload.data);
+      return { ...payload.data, session: payload.data?.user ? { user: payload.data.user } : null };
+    },
+    [applySession],
+  );
+
+  const signOut = useCallback(async () => {
+    try {
+      await apiRequest("/api/auth/logout", { method: "POST", auth: false });
+    } catch (error) {
+      console.warn("Sign-out request failed; clearing the local session anyway:", error.message);
+    } finally {
+      clearSession();
+    }
+  }, [clearSession]);
+
+  const value = useMemo(
+    () => ({ user, session, profile, loading, signIn, signUp, signOut }),
+    [user, session, profile, loading, signIn, signUp, signOut],
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

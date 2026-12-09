@@ -9,7 +9,7 @@ import {
   approveClaim,
   rejectClaim,
 } from "../services/claimService.js";
-import { claimCreateSchema } from "../validators/claimValidators.js";
+import { claimCreateSchema, claimFeedbackSchema } from "../validators/claimValidators.js";
 
 const router = Router();
 
@@ -57,10 +57,12 @@ router.post(
   requireAuth,
   requireRole("security", "admin"),
   verifyOrigin,
-  validateBody(claimCreateSchema),
+  // A rejection carries only optional feedback; it must not require the
+  // claimant's evidence fields that claimCreateSchema demands.
+  validateBody(claimFeedbackSchema),
   async (req, res, next) => {
     try {
-      const claim = await rejectClaim(req.params.id, req.body.rejectionReason, req.user);
+      const claim = await rejectClaim(req.params.id, req.validatedBody.rejectionReason, req.user);
       res.json({ success: true, data: { claim } });
     } catch (error) {
       next(error);

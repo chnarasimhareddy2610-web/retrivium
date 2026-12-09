@@ -63,9 +63,16 @@ async function getClaims(query, user) {
 
   const isSecurityOrAdmin = user.role === "security" || user.role === "admin";
 
-  const filter = {
-    ...(isSecurityOrAdmin ? {} : { claimantId: user._id }),
-  };
+  // Ownership is opt-in via `?mine=true` and always taken from the access
+  // token — a client-supplied id is never used to decide whose claims are
+  // returned. Without it, staff keep the campus-wide review list and students
+  // stay scoped to their own claims.
+  const onlyMine = query.mine === "true" || query.mine === "1";
+
+  const filter = {};
+  if (onlyMine || !isSecurityOrAdmin) {
+    filter.claimantId = user._id;
+  }
 
   if (query.status) {
     filter.status = query.status;
@@ -94,10 +101,10 @@ async function approveClaim(claimId, user) {
     throw ApiError.forbidden("Only Security or Admin can approve claims.");
   }
 
+  // Loaded as a document (not `.lean()`) because the review decision is saved.
   const claim = await Claim.findById(claimId)
     .populate("itemId", "name category status location imagePublicId recoveryState")
-    .populate("claimantId", "email fullName studentId department year phone role")
-    .lean();
+    .populate("claimantId", "email fullName studentId department year phone role");
 
   if (!claim) {
     throw ApiError.notFound("Claim not found.");
@@ -138,8 +145,11 @@ async function approveClaim(claimId, user) {
     relatedClaimId: claim._id,
   });
 
+  // Re-read the populated relations so the response reflects the item stage
+  // transition and the reviewer that was just written.
+  claim.depopulate("itemId");
+  claim.depopulate("reviewedBy");
   await claim.populate("itemId", "name category status location imagePublicId recoveryState");
-  await claim.populate("claimantId", "email fullName studentId department year phone role");
   await claim.populate("reviewedBy", "email fullName role");
 
   return serializeClaim(claim);
@@ -154,10 +164,10 @@ async function rejectClaim(claimId, rejectionReason, user) {
     throw ApiError.forbidden("Only Security or Admin can reject claims.");
   }
 
+  // Loaded as a document (not `.lean()`) because the review decision is saved.
   const claim = await Claim.findById(claimId)
     .populate("itemId", "name category status location imagePublicId recoveryState")
-    .populate("claimantId", "email fullName studentId department year phone role")
-    .lean();
+    .populate("claimantId", "email fullName studentId department year phone role");
 
   if (!claim) {
     throw ApiError.notFound("Claim not found.");
@@ -191,8 +201,11 @@ async function rejectClaim(claimId, rejectionReason, user) {
     relatedClaimId: claim._id,
   });
 
+  // Re-read the populated relations so the response reflects the item stage
+  // transition and the reviewer that was just written.
+  claim.depopulate("itemId");
+  claim.depopulate("reviewedBy");
   await claim.populate("itemId", "name category status location imagePublicId recoveryState");
-  await claim.populate("claimantId", "email fullName studentId department year phone role");
   await claim.populate("reviewedBy", "email fullName role");
 
   return serializeClaim(claim);
@@ -244,7 +257,7 @@ function serializeClaim(claim) {
   };
 }
 
-module.exports = {
+export {
   createClaim,
   getClaims,
   approveClaim,

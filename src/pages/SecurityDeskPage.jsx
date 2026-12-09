@@ -2,8 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useAppData } from "../context/AppDataContext";
-import { supabase } from "../lib/supabaseClient";
-import { normalizeDbItem } from "../lib/itemService";
+import { fetchSecurityItems, normalizeDbItem } from "../lib/itemService";
 import {
   fetchAllClaimsForSecurity,
   normalizeDbClaim,
@@ -205,14 +204,10 @@ export default function SecurityDeskPage() {
   const loadData = useCallback(() => {
     if (!user?.id) return () => {};
     let active = true;
-    Promise.all([
-      fetchAllClaimsForSecurity(),
-      supabase.from("items").select("*").order("created_at", { ascending: false }),
-    ])
-      .then(([claimRows, { data: itemRows, error: itemErr }]) => {
+    Promise.all([fetchAllClaimsForSecurity(), fetchSecurityItems()])
+      .then(([claimRows, itemRows]) => {
         if (!active) return;
-        if (itemErr) throw itemErr;
-        const mapped = (itemRows || []).map((item) => ({ ...normalizeDbItem(item), _fromDb: true }));
+        const mapped = (itemRows || []).map((item) => normalizeDbItem(item));
         setItems(mapped);
         setClaims(claimRows.map(normalizeDbClaim));
         setError("");

@@ -1,213 +1,132 @@
 import { Router } from "express";
 import { requireAuth } from "../middleware/requireAuth.js";
-import { cloudinaryConfigured } from "../utils/cloudinary.js";
-import { uploadToCloudinary, deleteFromCloudinary } from "../utils/cloudinary.js";
 import Item from "../models/Item.js";
+import ApiError from "../utils/ApiError.js";
 import {
-  CLOUDINARY_CLOUD_NAME,
-  CLOUDINARY_API_KEY,
-  CLOUDINARY_API_SECRET,
-  CLOUDINARY_UPLOAD_PRESET,
+  buildItemImagePublicId,
+  buildItemUploadSignature,
+  buildSignedImageUrl,
+  cloudinaryConfigured,
+  deleteFromCloudinary,
+  getConfigurationError,
 } from "../utils/cloudinary.js";
-import crypto from "node:crypto";
+
+/**
+ * Cloudinary routes, mounted under `/api/items`.
+ *
+ * The API secret stays in this process: the browser receives a signature and
+ * the public API key, uploads the file straight to Cloudinary, then stores only
+ * the resulting `public_id` on the item.
+ */
 
 const router = Router();
 
-router.get("/upload-signature", requireAuth, async (req, res) => {
-  if (!cloudinaryConfigured()) {
-    return res.status(503).json({
-      success: false,
-      error: {
-        message: "Image uploads are not configured on the server yet.",
-        code: "IMAGE_UPLOAD_UNAVAILABLE",
-      },
-    });
-  }
-
-  const { itemId } = req.query;
-  if (!itemId) {
-    return res.status(400).json({
-      success: false,
-      error: {
-        message: "itemId is required.",
-        code: "VALIDATION_ERROR",
-      },
-    });
-  }
-
-  const item = await Item.findById(itemId).lean();
-  if (!item) {
-    return res.status(404).json({
-      success: false,
-      error: {
-        message: "Item not found.",
-        code: "NOT_FOUND",
-      },
-    });
-  }
-
-  if (item.reporterId.toString() !== req.user._id.toString()) {
-    return res.status(403).json({
-      success: false,
-      error: {
-        message: "You can only upload images for your own items.",
-        code: "FORBIDDEN",
-      },
-    });
-  }
-
-  const timestamp = Math.round(Date.now() / 1000);
-  const folder = "retrivium/items";
-  const publicId = `${folder}/${item._id}/photo`;
-
-  const signature = crypto
-    .createHmac("sha1", CLOUDINARY_API_SECRET)
-    .update(
-      JSON.stringify({
-        cloud_name: CLOUDINARY_CLOUD_NAME,
-        api_key: CLOUDINARY_API_KEY,
-        public_id: publicId,
-        timestamp,
-        folder,
-      }),
-    )
-    .digest("hex");
-
-  return res.json({
-    success: true,
-    data: {
-      signature,
-      timestamp,
-      cloudName: CLOUDINARY_CLOUD_NAME,
-      apiKey: CLOUDINARY_API_KEY,
-      publicId,
-      folder,
-      uploadPreset: CLOUDINARY_UPLOAD_PRESET || null,
-    },
-  });
-});
-
-router.post("/upload", requireAuth, async (req, res) => {
-  if (!cloudinaryConfigured()) {
-    return res.status(503).json({
-      success: false,
-      error: {
-        message: "Image uploads are not configured on the server yet.",
-        code: "IMAGE_UPLOAD_UNAVAILABLE",
-      },
-    });
-  }
-
-  const { itemId, file } = req.body;
-  if (!itemId || !file) {
-    return res.status(400).json({
-      success: false,
-      error: {
-        message: "itemId and file are required.",
-        code: "VALIDATION_ERROR",
-      },
-    });
-  }
-
-  const item = await Item.findById(itemId).lean();
-  if (!item) {
-    return res.status(404).json({
-      success: false,
-      error: {
-        message: "Item not found.",
-        code: "NOT_FOUND",
-      },
-    });
-  }
-
-  if (item.reporterId.toString() !== req.user._id.toString()) {
-    return res.status(403).json({
-      success: false,
-      error: {
-        message: "You can only upload images for your own items.",
-        code: "FORBIDDEN",
-      },
-    });
-  }
-
+/** Signed parameters for one item's photo (owner only). */
+router.get("/upload-signature", requireAuth, async (req, res, next) => {
   try {
-    const result = await uploadToCloudinary(
-      Buffer.from(file, "base64"),
-      "photo.jpg",
-      req.body.contentType || "image/jpeg",
-    );
+    if (!cloudinaryConfigured()) {
+      throw getConfigurationError();
+    }
 
-    await Item.findByIdAndUpdate(itemId, {
-      $set: { imagePublicId: result.publicId },
-    });
+    const { itemId } = req.query;
+    if (!itemId) {
+      throw ApiError.badRequest("itemId is required.");
+    }
 
-    return res.json({
-      success: true,
-      data: {
-        publicId: result.publicId,
-        url: result.url,
-        width: result.width,
-        height: result.height,
-      },
-    });
+    const item = await Item.findById(itemId).lean();
+    if (!item) {
+      throw ApiError.notFound("Item not found.");
+    }
+
+    if (item.reporterId.toString() !== req.user._id.toString()) {
+      throw ApiError.forbidden("You can only upload images for your own items.");
+    }
+
+    // The id is derived from the item, never from the request, so the signature
+    // can only ever authorise an upload to this item's own asset.
+    const publicId = buildItemImagePublicId(item._id);
+    res.json({ success: true, data: buildItemUploadSignature(publicId) });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      error: {
-        message: error.message || "Upload failed",
-        code: error.code || "UPLOAD_FAILED",
-      },
-    });
+    next(error);
   }
 });
 
-router.delete("/image/:publicId", requireAuth, async (req, res) => {
-  if (!cloudinaryConfigured()) {
-    return res.status(503).json({
-      success: false,
-      error: {
-        message: "Image uploads are not configured on the server yet.",
-        code: "IMAGE_UPLOAD_UNAVAILABLE",
-      },
-    });
-  }
-
-  const { publicId } = req.params;
-  const item = await Item.findOne({
-    imagePublicId: publicId,
-    reporterId: req.user._id,
-  }).lean();
-
-  if (!item) {
-    return res.status(403).json({
-      success: false,
-      error: {
-        message: "You can only delete images for your own items.",
-        code: "FORBIDDEN",
-      },
-    });
-  }
-
+/**
+ * Short-lived signed delivery URL for a stored image.
+ *
+ * The image is resolved from the database by its public id, so the caller must
+ * hold an access token and the photo must belong to an item that still exists.
+ * The returned URL expires (see `buildSignedImageUrl`) instead of being a
+ * permanent, shareable link.
+ */
+router.get("/image-url", requireAuth, async (req, res, next) => {
   try {
-    await deleteFromCloudinary(publicId);
+    const publicId = String(req.query.publicId || "").trim();
+    if (!publicId) {
+      throw ApiError.badRequest("publicId is required.");
+    }
+
+    const item = await Item.findOne({ imagePublicId: publicId }).select("_id").lean();
+    if (!item) {
+      throw ApiError.notFound("Image not found.");
+    }
+
+    // Only this item's own asset may be signed. A row whose stored id is not
+    // the canonical id for that item (legacy or tampered data) is refused
+    // rather than used to sign an arbitrary asset.
+    if (publicId !== buildItemImagePublicId(item._id)) {
+      throw ApiError.notFound("Image not found.");
+    }
+
+    if (!cloudinaryConfigured()) {
+      throw getConfigurationError();
+    }
+
+    res.set("Cache-Control", "no-store");
+    res.json({ success: true, data: buildSignedImageUrl(publicId) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/** Detach and destroy an item's photo (owner only). */
+router.delete("/image/:publicId", requireAuth, async (req, res, next) => {
+  try {
+    if (!cloudinaryConfigured()) {
+      throw getConfigurationError();
+    }
+
+    const { publicId } = req.params;
+    const item = await Item.findOne({
+      imagePublicId: publicId,
+      reporterId: req.user._id,
+    }).lean();
+
+    if (!item) {
+      throw ApiError.forbidden("You can only delete images for your own items.");
+    }
+
+    // Defence in depth: the stored id must also be this item's canonical id
+    // before anything is destroyed in Cloudinary, so a row pointing at a
+    // foreign asset can never be used to delete it.
+    if (publicId !== buildItemImagePublicId(item._id)) {
+      throw ApiError.forbidden("You can only delete images for your own items.");
+    }
+
+    const deleted = await deleteFromCloudinary(publicId);
+    if (!deleted) {
+      throw new ApiError(502, "The image could not be deleted. Please try again later.", {
+        code: "IMAGE_DELETE_FAILED",
+      });
+    }
+
     await Item.findByIdAndUpdate(item._id, {
       $set: { imagePublicId: null },
     });
 
-    return res.json({
-      success: true,
-      data: {
-        deleted: true,
-      },
-    });
+    res.json({ success: true, data: { deleted: true } });
   } catch (error) {
-    return res.status(500).json({
-      success: false,
-      error: {
-        message: error.message || "Deletion failed",
-        code: error.code || "DELETE_FAILED",
-      },
-    });
+    next(error);
   }
 });
 

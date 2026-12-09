@@ -19,11 +19,10 @@ router.get(
   requireRole("security", "admin"),
   async (req, res, next) => {
     try {
-      const filter = {
-        ...req.query,
-        status: "found",
-      };
-      const items = await listItems(filter, req.user);
+      // Staff see the whole item set. The console filters by recovery stage on
+      // the client, and handed-over items are `resolved` (not `found`), so
+      // forcing a status here would empty the "Handed Over" tab.
+      const items = await listItems(req.query, null);
       res.json({ success: true, data: items });
     } catch (error) {
       next(error);

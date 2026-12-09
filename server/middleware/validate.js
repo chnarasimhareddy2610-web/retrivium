@@ -1,6 +1,26 @@
 import ApiError from "../utils/ApiError.js";
 
 /**
+ * Turn Zod issues into client-facing `{ field, message }` details.
+ *
+ * A strict object reports every unknown key as one `unrecognized_keys` issue
+ * with an empty `path`, so the key name would otherwise be lost. Give each
+ * rejected key its own detail instead.
+ */
+function toDetails(issues) {
+  return issues.flatMap((issue) => {
+    if (issue.code === "unrecognized_keys" && Array.isArray(issue.keys)) {
+      return issue.keys.map((key) => ({
+        field: String(key),
+        message: `Unrecognized key: ${JSON.stringify(String(key))}.`,
+      }));
+    }
+
+    return [{ field: issue.path.join(".") || "_", message: issue.message }];
+  });
+}
+
+/**
  * Validate `req.body` against a zod schema.
  *
  * On success the parsed (and normalised) value is exposed as
@@ -12,10 +32,7 @@ export function validateBody(schema) {
     const result = schema.safeParse(req.body ?? {});
 
     if (!result.success) {
-      const details = result.error.issues.map((issue) => ({
-        field: issue.path.join(".") || "_",
-        message: issue.message,
-      }));
+      const details = toDetails(result.error.issues);
 
       return next(
         ApiError.badRequest("Validation failed.", { code: "VALIDATION_ERROR", details }),

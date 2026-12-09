@@ -73,10 +73,12 @@ async function createHandoverNotification({
   });
 }
 
-module.exports = {
+// NOTIFICATION_TYPES is already exported by its `export const` declaration
+// above, so it must not be listed again here (a duplicate named export is a
+// syntax error).
+export {
   createNotification,
   createClaimApprovedNotification,
   createClaimRejectedNotification,
   createHandoverNotification,
-  NOTIFICATION_TYPES,
 };

@@ -1,207 +1,255 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, useEffect, useCallback } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "./AuthContext";
 import { fetchAllItems, normalizeDbItem } from "../lib/itemService";
-import { supabase } from "../lib/supabaseClient";
 
 const AppDataContext = createContext(null);
 
-async function loadItems(setDbItems, setDbLoaded) {
-  try {
-    const rows = await fetchAllItems();
-    setDbItems(rows.map(normalizeDbItem));
-  } catch (err) {
-    console.warn("Could not load items from DB:", err.message);
-  } finally {
-    setDbLoaded(true);
-  }
+// Polling is the only refresh mechanism in this phase (no Socket.IO yet).
+const POLL_MS = 30_000;
+
+const EMPTY_FEED = { userId: null, rows: [], loaded: false };
+
+// Shared empty list so derived feed references stay stable across renders.
+const EMPTY_ROWS = [];
+
+/**
+ * Fetch and normalize the campus feed.
+ *
+ * Deliberately free of React state: each caller decides whether a response
+ * still belongs to the signed-in user before committing it to the feed.
+ */
+async function fetchCampusFeed() {
+  const rows = await fetchAllItems();
+  return rows.map(normalizeDbItem);
 }
 
-function resetItems(setDbItems, setDbLoaded) {
-  setDbItems([]);
-  setDbLoaded(false);
+/** Merge a failed load into the current feed without dropping that user's rows. */
+function feedAfterLoadError(prev, userId) {
+  return prev.userId === userId ? { ...prev, loaded: true } : { userId, rows: [], loaded: true };
 }
 
 export function AppDataProvider({ children }) {
   const { user, profile } = useAuth();
 
-  const [dbItems, setDbItems] = useState([]);
-  const [dbLoaded, setDbLoaded] = useState(false);
+  /**
+   * The feed is stored together with the user it was fetched for.
+   *
+   * Tagging (instead of clearing rows from inside an effect) means a previous
+   * session's rows can never render for the next user: anything tagged with a
+   * different id is ignored below, so switching or removing authentication
+   * shows the loading/empty state until the new user's data arrives.
+   */
+  const [feed, setFeed] = useState(EMPTY_FEED);
 
-  const currentUser = {
-    id: user?.id || null,
-    name: profile?.full_name || user?.user_metadata?.full_name || user?.email || "User",
-    email: user?.email || "",
-    role: profile?.role || "Student / Staff",
-  };
+  const userId = user?.id || null;
 
-  // Real DB items are the authoritative campus feed. The deprecated
-  // mock feed is no longer merged in, so fake demo items never appear as
-  // real campus reports.
-  const items = dbLoaded ? dbItems : [];
+  // Latest signed-in user, so a response that lands after a sign-out (or after
+  // a different user signs in) can be discarded instead of written to state.
+  const userIdRef = useRef(userId);
+  useEffect(() => {
+    userIdRef.current = userId;
+  }, [userId]);
 
-  // Item-derived summary counts — computed from `items` after it is
-  // declared, so nothing references `items` before its declaration.
+  const currentUser = useMemo(
+    () => ({
+      id: userId,
+      name: profile?.full_name || user?.user_metadata?.full_name || user?.email || "User",
+      email: user?.email || "",
+      role: profile?.role || "student",
+      department: profile?.department || null,
+      year: profile?.year || null,
+      studentId: profile?.student_id || null,
+      phone: profile?.phone || null,
+    }),
+    [userId, profile, user],
+  );
+
+  /**
+   * Load the campus feed from the API.
+   *
+   * On failure the previous rows are kept for the same user (never replaced
+   * with an empty list), so a transient API error cannot blank a working
+   * screen, and the first load is still marked finished so the UI shows its
+   * empty state instead of an endless spinner.
+   */
+  const loadItems = useCallback(async () => {
+    if (!userId) return;
+
+    try {
+      const rows = await fetchCampusFeed();
+      if (userIdRef.current !== userId) return;
+      setFeed({ userId, rows, loaded: true });
+    } catch (err) {
+      console.warn("Could not load items from the API:", err?.message || err);
+      if (userIdRef.current !== userId) return;
+      setFeed((prev) => feedAfterLoadError(prev, userId));
+    }
+  }, [userId]);
+
+  // Load on sign-in.
+  //
+  // The async loader is declared inside the effect on purpose: every setFeed
+  // then happens after an await, so nothing is written during the effect's
+  // synchronous pass. `cancelled` discards an in-flight response after
+  // sign-out or an account switch, and the userIdRef guard covers a response
+  // that lands while the next user is already rendered. Sign-out/switch needs
+  // no row cleanup: the derived feed below stops matching the current user,
+  // which clears what is rendered.
+  useEffect(() => {
+    if (!userId) return undefined;
+
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const rows = await fetchCampusFeed();
+        if (cancelled || userIdRef.current !== userId) return;
+        setFeed({ userId, rows, loaded: true });
+      } catch (err) {
+        console.warn("Could not load items from the API:", err?.message || err);
+        if (cancelled || userIdRef.current !== userId) return;
+        setFeed((prev) => feedAfterLoadError(prev, userId));
+      }
+    };
+
+    load();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
+
+  // Periodic fallback so map/list stay in sync with the API. Only runs for an
+  // authenticated user and is cleaned up whenever the user or hook changes.
+  useEffect(() => {
+    if (!userId) return undefined;
+
+    const timer = window.setInterval(() => {
+      loadItems();
+    }, POLL_MS);
+
+    return () => window.clearInterval(timer);
+  }, [userId, loadItems]);
+
+  // Only the current user's feed is ever exposed to consumers.
+  const hasCurrentFeed = Boolean(userId) && feed.userId === userId;
+
+  // Memoized so consumers receive the same array reference until the feed for
+  // this user actually changes; the fallback is the shared EMPTY_ROWS constant
+  // rather than a fresh array per render.
+  const dbItems = useMemo(
+    () => (hasCurrentFeed ? feed.rows : EMPTY_ROWS),
+    [hasCurrentFeed, feed.rows],
+  );
+  const dbLoaded = hasCurrentFeed ? feed.loaded : false;
+
+  // Real data only — the deprecated mock feed is never merged in.
+  const items = useMemo(() => (dbLoaded ? dbItems : EMPTY_ROWS), [dbLoaded, dbItems]);
+
   const totalCount = items.length;
   const foundCount = items.filter((i) => i.status === "Found").length;
   const lostCount = items.filter((i) => i.status === "Lost").length;
-  const myReportsCount = items.filter(
-    (i) => i.reportedBy === currentUser.id,
-  ).length;
+  const myReportsCount = items.filter((i) => i.reportedBy === currentUser.id).length;
 
-  // Load from DB when user logs in; clear on logout.
-  const userId = user?.id;
-  useEffect(() => {
-    if (userId) {
-      loadItems(setDbItems, setDbLoaded);
-    } else {
-      resetItems(setDbItems, setDbLoaded);
-    }
-  }, [userId]);
+  /** Called by ReportFormPage after a successful insert for instant feedback. */
+  const addDbItem = useCallback(
+    (normalizedItem) => {
+      if (!userId) return;
 
-  /**
-   * Called by ReportFormPage after successful DB insert.
-   * Prepends the normalized row to local state so UI updates immediately.
-   */
-  const addDbItem = useCallback((normalizedItem) => {
-    setDbItems((prev) => [normalizedItem, ...prev]);
-  }, []);
+      setFeed((prev) =>
+        prev.userId === userId
+          ? { ...prev, rows: [normalizedItem, ...prev.rows] }
+          : { userId, rows: [normalizedItem], loaded: true },
+      );
+    },
+    [userId],
+  );
 
   /**
-   * Re-sync items from Supabase after a server-side mutation
-   * (e.g. Security Desk approval resolving a claim's item),
-   * so Browse / Reports reflect the new status without a reload.
+   * Re-sync items after a server-side mutation (claim decision, handover), so
+   * Browse / Reports reflect the new status without a reload.
    */
   const refreshItems = useCallback(() => {
     if (!userId) return Promise.resolve();
-    return loadItems(setDbItems, setDbLoaded);
-  }, [userId]);
-
-  /**
-   * Keep the map + list fresh without a full-page reload.
-   *
-   * We attempt a Supabase Realtime subscription on the `items` table first.
-   * Realtime requires project-side enablement (realtime enabled + the table
-   * registered as a realtime source) which we cannot assume, so the
-   * subscription is wrapped in try/catch. If it fails, we fall back to a
-   * lightweight polling refresh (every 30s). Either way the map/list stay
-   * in sync with the latest DB state.
-   *
-   * Subscriptions and timers are cleaned up on logout / userId change.
-   */
-  useEffect(() => {
-    if (!userId) return;
-
-    // Polling fallback: refresh on a 30s cadence.
-    const POLL_MS = 30_000;
-    let realtimeActive = false;
-    let timerId = null;
-
-    const startPolling = () => {
-      timerId = window.setInterval(() => {
-        refreshItems().catch((err) => {
-          console.warn("Campus map refresh (poll) failed:", err?.message || err);
-        });
-      }, POLL_MS);
-    };
-
-    startPolling();
-
-    // Attempt a realtime subscription; if it succeeds, pause polling.
-    let channel = null;
-    try {
-      channel = supabase
-        .channel("items-map-sync")
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "items",
-          },
-          () => {
-            realtimeActive = true;
-            if (timerId) {
-              window.clearInterval(timerId);
-              timerId = null;
-            }
-            refreshItems().catch((err) => {
-              console.warn("Campus map refresh (realtime) failed:", err?.message || err);
-            });
-          }
-        )
-        .subscribe();
-    } catch (err) {
-      // Realtime not available — polling remains active.
-      console.warn("Campus map: realtime subscription unavailable, using polling:", err?.message || err);
-    }
-
-    // Periodic health check: if the channel drops, resume polling.
-    const heartbeat = window.setInterval(() => {
-      if (channel && !realtimeActive) {
-        // channel may have dropped; start polling again.
-        if (!timerId) startPolling();
-      }
-    }, POLL_MS);
-
-    return () => {
-      if (channel) {
-        supabase.removeChannel(channel).catch(() => {});
-      }
-      if (timerId) window.clearInterval(timerId);
-      if (heartbeat) window.clearInterval(heartbeat);
-    };
-  }, [userId, refreshItems]);
+    return loadItems();
+  }, [userId, loadItems]);
 
   /**
    * Legacy addItem — kept so nothing else breaks.
    */
-  const addItem = useCallback((newItem) => {
-    const formattedItem = {
-      id: newItem.id || Date.now(),
-      name: newItem.name,
-      location: newItem.location,
-      zone: newItem.zone || null,
-      latitude: newItem.latitude ?? null,
-      longitude: newItem.longitude ?? null,
-      recoveryState: newItem.recoveryState || null,
-      status: newItem.status || "Lost",
-      category: newItem.category || "Other",
-      date: new Date().toLocaleDateString("en-IN", {
-        day: "2-digit", month: "short", year: "numeric",
-      }),
-      tag: newItem.tag || `REP-${Math.floor(1000 + Math.random() * 9000)}`,
-      description: newItem.description || `${newItem.status} item reported at ${newItem.location}`,
-      custody: newItem.custody || (newItem.status === "Found" ? "Held at Security Desk" : null),
-      reportedBy: newItem.reportedBy || currentUser.name,
-      image: newItem.image || null,
-      image_path: null,
-      markerId: newItem.markerId || null,
-      _fromDb: false,
-    };
-    setDbItems((prev) => [formattedItem, ...prev]);
-    return formattedItem;
-  }, [currentUser.name]);
+  const addItem = useCallback(
+    (newItem) => {
+      const formattedItem = {
+        id: newItem.id || Date.now(),
+        name: newItem.name,
+        location: newItem.location,
+        zone: newItem.zone || null,
+        latitude: newItem.latitude ?? null,
+        longitude: newItem.longitude ?? null,
+        recoveryState: newItem.recoveryState || null,
+        status: newItem.status || "Lost",
+        category: newItem.category || "Other",
+        date: new Date().toLocaleDateString("en-IN", {
+          day: "2-digit",
+          month: "short",
+          year: "numeric",
+        }),
+        tag: newItem.tag || "",
+        description:
+          newItem.description || `${newItem.status} item reported at ${newItem.location}`,
+        custody: newItem.custody || (newItem.status === "Found" ? "Held at Security Desk" : null),
+        reportedBy: newItem.reportedBy || currentUser.name,
+        image: newItem.image || null,
+        image_path: null,
+        imagePublicId: null,
+        markerId: newItem.markerId || null,
+        _fromDb: false,
+      };
 
-  return (
-    <AppDataContext.Provider
-      value={{
-        items,
-        dbItems,
-        dbLoaded,
-        totalCount,
-        foundCount,
-        lostCount,
-        myReportsCount,
-        addItem,
-        addDbItem,
-        refreshItems,
-        currentUser,
-      }}
-    >
-      {children}
-    </AppDataContext.Provider>
+      if (!userId) return formattedItem;
+
+      setFeed((prev) =>
+        prev.userId === userId
+          ? { ...prev, rows: [formattedItem, ...prev.rows] }
+          : { userId, rows: [formattedItem], loaded: true },
+      );
+
+      return formattedItem;
+    },
+    [currentUser.name, userId],
   );
+
+  const value = useMemo(
+    () => ({
+      items,
+      dbItems,
+      dbLoaded,
+      totalCount,
+      foundCount,
+      lostCount,
+      myReportsCount,
+      addItem,
+      addDbItem,
+      refreshItems,
+      currentUser,
+    }),
+    [
+      items,
+      dbItems,
+      dbLoaded,
+      totalCount,
+      foundCount,
+      lostCount,
+      myReportsCount,
+      addItem,
+      addDbItem,
+      refreshItems,
+      currentUser,
+    ],
+  );
+
+  return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }
 
 export function useAppData() {

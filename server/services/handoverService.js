@@ -182,7 +182,7 @@ function serializeHandover(handover) {
   };
 }
 
-module.exports = {
+export {
   performHandover,
   getHandoverByItemId,
   serializeHandover,

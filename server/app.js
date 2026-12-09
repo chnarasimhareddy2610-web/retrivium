@@ -78,10 +78,13 @@ app.use(
 
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
+// The Cloudinary router is mounted first: `itemRoutes` has a `GET /:id`
+// handler, so `/api/items/upload-signature` and `/api/items/image-url` would
+// otherwise be swallowed as item ids.
+app.use("/api/items", cloudinaryRoutes);
 app.use("/api/items", itemRoutes);
 app.use("/api/claims", claimRoutes);
 app.use("/api/security", securityRoutes);
-app.use("/api/items", cloudinaryRoutes);
 app.use("/api/notifications", notificationRoutes);
 
 // 404 for anything else, then the single error handler.

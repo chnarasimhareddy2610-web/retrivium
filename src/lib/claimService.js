@@ -1,50 +1,46 @@
-import { supabase } from "./supabaseClient";
+import { apiRequest } from "./apiClient";
 import {
-  CLAIM_EVIDENCE_MAX_LENGTH,
   CLAIM_EVIDENCE_MIN_LENGTH,
   CLAIM_FEEDBACK_MAX_LENGTH,
-  serializeClaimEvidence,
   claimEvidenceLengthError,
 } from "./claimEvidence";
 
 /**
- * Fetch all claims for the current authenticated user.
+ * Claim service backed by the Express API (`/api/claims`).
+ *
+ * Reviewer identity, ownership rules and the evidence/rejection limits are all
+ * enforced by the server; this module only prevents obviously invalid input from
+ * reaching it and never rewrites or truncates evidence.
+ */
+
+/**
+ * Fetch only the signed-in user's own claims.
+ *
+ * `mine=true` is authoritative on the server: the claimant is always the
+ * access-token user, so staff dashboards show their personal claims instead of
+ * the campus-wide review list.
  */
 export async function fetchMyClaims(userId) {
   if (!userId) return [];
-  const { data, error } = await supabase
-    .from("claims")
-    .select(`
-      *,
-      item:items (
-        id,
-        name,
-        category,
-        status,
-        location,
-        image_path
-      )
-    `)
-    .eq("claimant_id", userId)
-    .order("created_at", { ascending: false });
 
-  if (error) throw error;
-  return data;
+  const payload = await apiRequest("/api/claims?mine=true");
+  return payload?.data?.claims ?? [];
 }
 
 /**
  * Submit a claim on a FOUND item.
- * Accepts structured ownership evidence fields:
- *   - notes: primary proof/description (required)
- *   - distinguishingFeatures: unique marks, scratches, stickers, identifiers
- *   - knownContents: bag contents, wallet cards, what's inside the case, etc.
- *   - contextDetails: when/where/how the claimant last had the item
  *
- * All evidence is stored in the `notes` column as one structured JSON blob.
- * The blob's length is validated here against CLAIM_EVIDENCE_MAX_LENGTH,
- * which is the same cap `claims_notes_length` enforces in the database.
+ * `notes` is the required proof of ownership; the optional fields add structured
+ * evidence. The server serializes them and enforces the same 20/4000 caps.
  */
-export async function createClaim({ itemId, userId, notes, distinguishingFeatures, knownContents, contextDetails }) {
+export async function createClaim({
+  itemId,
+  userId,
+  notes,
+  distinguishingFeatures,
+  knownContents,
+  contextDetails,
+}) {
   if (!itemId || !userId) {
     throw new Error("Missing required parameters to submit claim.");
   }
@@ -56,247 +52,99 @@ export async function createClaim({ itemId, userId, notes, distinguishingFeature
   }
 
   // The minimum applies to the claimant's raw proof text, never to the
-  // serialized blob: an empty blob already serializes to ~87 characters.
+  // serialized blob.
   if (trimmedNotes.length < CLAIM_EVIDENCE_MIN_LENGTH) {
     throw new Error(
-      `Please describe how you can prove ownership (at least ${CLAIM_EVIDENCE_MIN_LENGTH} characters).`
+      `Please describe how you can prove ownership (at least ${CLAIM_EVIDENCE_MIN_LENGTH} characters).`,
     );
   }
 
-  // Validate the exact payload that will be stored against the same cap the
-  // database enforces, before any network call. Evidence is never truncated.
-  const evidence = { notes, distinguishingFeatures, knownContents, contextDetails };
-  const evidenceError = claimEvidenceLengthError(evidence);
-  if (evidenceError) {
-    throw new Error(evidenceError);
-  }
+  // Validate the exact payload the server will store; evidence is never
+  // truncated, so an over-long submission is rejected with guidance.
+  const evidenceError = claimEvidenceLengthError({
+    notes: trimmedNotes,
+    distinguishingFeatures,
+    knownContents,
+    contextDetails,
+  });
+  if (evidenceError) throw new Error(evidenceError);
 
-  // A rejected claim no longer blocks a retry: only an ACTIVE claim counts.
-  const { data: activeClaim, error: checkError } = await supabase
-    .from("claims")
-    .select("id")
-    .eq("item_id", itemId)
-    .eq("claimant_id", userId)
-    .neq("status", "rejected")
-    .maybeSingle();
+  const payload = await apiRequest("/api/claims", {
+    method: "POST",
+    body: {
+      itemId,
+      notes: trimmedNotes,
+      distinguishingFeatures: distinguishingFeatures?.trim() || null,
+      knownContents: knownContents?.trim() || null,
+      contextDetails: contextDetails?.trim() || null,
+    },
+  });
 
-  if (checkError) {
-    console.warn("Check existing claim error:", checkError.message);
-  }
-
-  if (activeClaim) {
-    throw new Error("You have already submitted a claim for this item.");
-  }
-
-  // Structured evidence is stored in the notes column as a JSON blob; that
-  // blob's length is what the claims_notes_length constraint measures.
-  const evidenceBlob = serializeClaimEvidence(evidence);
-
-  const { data, error } = await supabase
-    .from("claims")
-    .insert({
-      item_id: itemId,
-      claimant_id: userId,
-      status: "pending",
-      notes: evidenceBlob,
-    })
-    .select(`
-      *,
-      item:items (
-        id,
-        name,
-        category,
-        status,
-        location,
-        image_path
-      )
-    `)
-    .single();
-
-  if (error) {
-    if (error.code === "23505") {
-      throw new Error("You have already submitted a claim for this item.");
-    }
-    if (error.code === "23514") {
-      // Only the evidence length check applies to the columns written above.
-      throw new Error(
-        `Your ownership evidence exceeds the ${CLAIM_EVIDENCE_MAX_LENGTH}-character limit. Shorten it and try again.`
-      );
-    }
-    if (error.code === "42501") {
-      throw new Error("Claims can only be filed on found items you did not report.");
-    }
-    throw error;
-  }
-
-  return data;
+  return payload.data.claim;
 }
 
 /**
- * Fetch all claims for Security Desk review (pending or under_review claims).
+ * Fetch every claim for Security Desk review (Security/Admin only — the API
+ * rejects students and only ever returns their own claims).
  */
-export async function fetchAllClaimsForSecurity() {
-  const { data, error } = await supabase
-    .from("claims")
-    .select(`
-      *,
-      item:items (
-        id,
-        name,
-        category,
-        status,
-        location,
-        image_path
-      ),
-      claimant:profiles!claimant_id (
-        id,
-        display_name,
-        email,
-        phone,
-        department,
-        student_id
-      )
-    `)
-    .order("created_at", { ascending: false });
+export async function fetchAllClaimsForSecurity(query = {}) {
+  const params = new URLSearchParams();
+  if (query.status) params.set("status", query.status);
+  if (query.itemId) params.set("itemId", query.itemId);
 
-  if (error) throw error;
-  return data;
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  const payload = await apiRequest(`/api/claims${suffix}`);
+  return payload?.data?.claims ?? [];
 }
 
 /**
- * Approve a claim by Security / Admin.
- * Updates claim status to 'approved', sets reviewed_by, and (server-side)
- * moves the item into the READY FOR HANDOVER custody stage.
- *
- * Note: approval no longer marks the item resolved. Under the recovery
- * lifecycle the item resolves when it is physically handed over via the
- * complete_handover() RPC. The item transition itself is performed by the
- * `claims_recovery_transition` trigger, so it happens no matter which client
- * path approves the claim.
+ * Approve a claim (Security/Admin only).
+ * The reviewer comes from the server session, so no reviewer id is sent.
  */
-export async function approveClaim({ claimId, itemId, reviewerId }) {
-  if (!claimId || !reviewerId) {
-    throw new Error("Missing parameters to approve claim.");
-  }
+export async function approveClaim({ claimId }) {
+  if (!claimId) throw new Error("Missing parameters to approve claim.");
 
-  // 1. Update claim status to 'approved'
-  const { data: updatedClaim, error: claimError } = await supabase
-    .from("claims")
-    .update({
-      status: "approved",
-      reviewed_by: reviewerId,
-      reviewed_at: new Date().toISOString(),
-    })
-    .eq("id", claimId)
-    .select(`
-      *,
-      item:items (
-        id,
-        name,
-        category,
-        status,
-        location,
-        image_path
-      ),
-      claimant:profiles!claimant_id (
-        id,
-        display_name,
-        email,
-        phone,
-        department,
-        student_id
-      )
-    `)
-    .single();
+  const payload = await apiRequest(`/api/claims/${encodeURIComponent(claimId)}/approve`, {
+    method: "POST",
+  });
 
-  if (claimError) throw claimError;
-
-  // 2. Read the item back: the `claims_recovery_transition` trigger has
-  //    already advanced its custody stage to 'claim_approved' (ready for
-  //    handover). Returning it lets callers refresh UI state without
-  //    assuming what happened server-side.
-  let updatedItem = null;
-  if (itemId) {
-    const { data: itemRow, error: itemError } = await supabase
-      .from("items")
-      .select("id, status, recovery_state")
-      .eq("id", itemId)
-      .maybeSingle();
-
-    if (itemError) {
-      console.warn("Could not refresh item after approval:", itemError.message);
-    } else {
-      updatedItem = itemRow || null;
-    }
-  }
-
-  return { ...updatedClaim, updatedItem };
+  return payload.data.claim;
 }
 
 /**
- * Reject a claim by Security / Admin.
- * Optionally accepts a rejectionReason string which is stored in the
- * dedicated rejection_reason column so the claimant can read Security's
- * feedback. The submitted evidence blob is never rewritten.
+ * Reject a claim with optional feedback for the claimant.
+ * Feedback lives in its own field, so the evidence blob is preserved exactly.
  */
-export async function rejectClaim({ claimId, reviewerId, rejectionReason }) {
-  if (!claimId || !reviewerId) {
-    throw new Error("Missing parameters to reject claim.");
-  }
+export async function rejectClaim({ claimId, rejectionReason }) {
+  if (!claimId) throw new Error("Missing parameters to reject claim.");
 
-  const feedback = rejectionReason?.trim() || null;
+  const feedback = rejectionReason?.trim() || "";
 
-  if (feedback && feedback.length > CLAIM_FEEDBACK_MAX_LENGTH) {
+  if (feedback.length > CLAIM_FEEDBACK_MAX_LENGTH) {
     throw new Error(
-      `Rejection feedback is too long (${feedback.length}/${CLAIM_FEEDBACK_MAX_LENGTH} characters). Shorten it and try again.`
+      `Rejection feedback is too long (${feedback.length}/${CLAIM_FEEDBACK_MAX_LENGTH} characters). Shorten it and try again.`,
     );
   }
 
-  // Feedback goes to its own column, so the claimant's evidence is preserved
-  // byte-for-byte and can never overflow the notes length limit.
-  const updatePayload = {
-    status: "rejected",
-    reviewed_by: reviewerId,
-    reviewed_at: new Date().toISOString(),
-    rejection_reason: feedback,
-  };
+  const payload = await apiRequest(`/api/claims/${encodeURIComponent(claimId)}/reject`, {
+    method: "POST",
+    body: { rejectionReason: feedback || null },
+  });
 
-  const { data, error } = await supabase
-    .from("claims")
-    .update(updatePayload)
-    .eq("id", claimId)
-    .select(`
-      *,
-      item:items (
-        id,
-        name,
-        category,
-        status,
-        location,
-        image_path
-      ),
-      claimant:profiles!claimant_id (
-        id,
-        display_name,
-        email,
-        phone,
-        department,
-        student_id
-      )
-    `)
-    .single();
-
-  if (error) throw error;
-  return data;
+  return payload.data.claim;
 }
 
 /**
- * Normalize DB claim row for UI consumption.
- * The `notes` column may be a JSON blob (structured evidence) or a plain string
- * (legacy rows). Both cases are handled safely.
+ * Normalize an API claim (or a legacy Supabase-shaped row) for the UI.
+ * `notes` may be the structured evidence JSON blob or legacy plain text.
  */
 export function normalizeDbClaim(row) {
-  // Parse structured evidence blob if present; fall back to plain string.
+  if (!row) return null;
+
+  const item = row.item || null;
+  const claimant = row.claimant || null;
+  const createdAt = row.createdAt || row.created_at || null;
+
   let evidenceNotes = "No details provided.";
   let distinguishingFeatures = null;
   let knownContents = null;
@@ -317,41 +165,40 @@ export function normalizeDbClaim(row) {
     }
   }
 
-  // Current column wins; legacy rows carried feedback inside the notes JSON.
-  const rejectionFeedback = row.rejection_reason || legacyRejectionFeedback || null;
+  // Current field wins; legacy rows carried feedback inside the notes JSON.
+  const rejectionFeedback =
+    row.rejectionReason || row.rejection_reason || legacyRejectionFeedback || null;
 
   return {
-    id: row.id,
-    itemId: row.item_id,
-    itemName: row.item?.name || "Found Item",
-    itemLocation: row.item?.location || "",
-    itemCategory: row.item?.category || "Other",
-    itemImagePath: row.item?.image_path || null,
-    itemStatus: row.item?.status || "found",
+    id: row.id || row._id,
+    itemId: row.itemId || row.item_id || item?.id || null,
+    itemName: item?.name || "Found Item",
+    itemLocation: item?.location || "",
+    itemCategory: item?.category || "Other",
+    itemImagePath: item?.imagePublicId ?? item?.image_path ?? null,
+    itemStatus: item?.status || "found",
     status: mapClaimStatus(row.status),
     rawStatus: row.status,
-    date: row.created_at
-      ? new Date(row.created_at).toLocaleDateString("en-IN", {
+    date: createdAt
+      ? new Date(createdAt).toLocaleDateString("en-IN", {
           day: "2-digit",
           month: "short",
           year: "numeric",
         })
       : "Recently",
-    claimantId: row.claimant_id,
-    claimantName: row.claimant?.display_name || "Student User",
-    claimantEmail: row.claimant?.email || "",
-    claimantPhone: row.claimant?.phone || "",
-    claimantDept: row.claimant?.department || "",
-    claimantStudentId: row.claimant?.student_id || "",
-    // Structured evidence fields (null for legacy claims).
+    claimantId: row.claimantId || row.claimant_id || claimant?.id || null,
+    claimantName: claimant?.fullName || claimant?.display_name || "Student User",
+    claimantEmail: claimant?.email || "",
+    claimantPhone: claimant?.phone || "",
+    claimantDept: claimant?.department || "",
+    claimantStudentId: claimant?.studentId || claimant?.student_id || "",
     notes: evidenceNotes,
     distinguishingFeatures,
     knownContents,
     contextDetails,
-    // Security feedback on rejection (null unless rejected with feedback).
     rejectionFeedback,
-    reviewedBy: row.reviewed_by || null,
-    reviewedAt: row.reviewed_at || null,
+    reviewedBy: row.reviewedBy || row.reviewed_by || null,
+    reviewedAt: row.reviewedAt || row.reviewed_at || null,
     _fromDb: true,
   };
 }

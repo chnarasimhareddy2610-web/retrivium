@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "node --watch server.js",
     "start": "node server.js",
+    "test": "node scripts/test_phase3.js",
     "check": "node utils/check.js",
     "staff:create": "node scripts/createStaff.js"
   },

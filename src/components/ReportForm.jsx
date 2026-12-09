@@ -246,7 +246,7 @@ function ReportForm({ onSubmit, addItem, defaultStatus = "Lost" }) {
     setPendingSubmissionPayload(null);
 
     try {
-      // Prefer real async onSubmit (Supabase), fall back to legacy addItem
+      // Prefer the real async onSubmit (MERN API), fall back to legacy addItem
       const handler = onSubmit || addItem;
       await handler(payload);
       resetForm();

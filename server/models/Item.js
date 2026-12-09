@@ -128,13 +128,15 @@ itemSchema.index({ category: 1 });
 itemSchema.index({ zone: 1 });
 itemSchema.index({ reporterId: 1, createdAt: -1 });
 itemSchema.index({ createdAt: -1 });
-itemSchema.index({ referenceTag: 1 }, { unique: true });
+// Reference-tag uniqueness is enforced by the field-level `unique: true` above;
+// declaring it again here duplicates the same index and triggers Mongoose's
+// "Duplicate schema index on {referenceTag: 1}" warning.
 itemSchema.index(
   { latitude: 1, longitude: 1 },
   { partialFilterExpression: { latitude: { $exists: true }, longitude: { $exists: true } } },
 );
 
-function validateCoords(latitude, longitude) {
+export function validateCoords(latitude, longitude) {
   const lat = latitude == null ? null : Number(latitude);
   const lng = longitude == null ? null : Number(longitude);
 
@@ -157,11 +159,19 @@ function validateCoords(latitude, longitude) {
   return { latitude: lat, longitude: lng };
 }
 
-async function generateReferenceTag(itemStatus) {
+/**
+ * Draw a reference tag candidate.
+ *
+ * Six random digits keep collisions rare, but the pre-check below is only an
+ * optimisation: the unique index on `referenceTag` is the authority, and the
+ * caller retries on a duplicate-key error when two requests draw the same
+ * value at the same moment.
+ */
+export async function generateReferenceTag(itemStatus) {
   const prefix = itemStatus === "found" ? "REC" : "REP";
   const maxAttempts = 10;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const numeric = Math.floor(1000 + Math.random() * 9000);
+    const numeric = Math.floor(100000 + Math.random() * 900000);
     const candidate = `${prefix}-${numeric}`;
     const existing = await mongoose.models.Item.exists({ referenceTag: candidate });
     if (!existing) return candidate;

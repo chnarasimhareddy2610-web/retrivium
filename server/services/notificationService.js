@@ -80,7 +80,7 @@ async function getUnreadCount(userId) {
   return count;
 }
 
-module.exports = {
+export {
   getUserNotifications,
   markNotificationRead,
   markAllNotificationsRead,

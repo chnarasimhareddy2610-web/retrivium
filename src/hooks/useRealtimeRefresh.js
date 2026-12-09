@@ -1,28 +1,28 @@
 import { useEffect, useRef } from "react";
-import { supabase } from "../lib/supabaseClient";
 
 /**
  * useRealtimeRefresh
  *
- * Subscribes to Supabase Realtime postgres_changes for one or more tables
- * and calls the provided `onRefresh` callback whenever a change arrives.
+ * Keeps a page in sync with server-side changes. This phase has no realtime
+ * transport (Socket.IO arrives later), so the hook polls the API on a fixed
+ * cadence and refreshes immediately after the caller's own mutations.
  *
  * Design:
- * - Only subscribes when `userId` is truthy (authenticated users only).
- * - Cleans up the channel on unmount or when `userId` or `channelKey` changes.
- * - Deduplicates rapid bursts using a short debounce (500ms) so a single
- *   batch of server-side changes does not trigger multiple refetches.
- * - Falls back silently: if subscription fails (Realtime not enabled on the
- *   table), a console warning is emitted and no error is thrown.
- * - Never calls onRefresh after the component unmounts (uses a mounted ref).
+ * - Only runs while `userId` is truthy (authenticated users only).
+ * - One interval per hook instance; cleared on unmount or dependency change.
+ * - Rapid ticks are debounced so overlapping refreshes never stack up.
+ * - Never calls onRefresh after unmount (mounted ref).
+ *
+ * `channelKey` and `tables` are still accepted so existing call sites keep
+ * working; they only take part in the effect dependencies.
  *
  * @param {object} options
- * @param {string|null} options.userId      - Current authenticated user id. Pass null to disable.
- * @param {string} options.channelKey       - Unique channel name. Must be unique per subscription context.
- * @param {Array<{table: string, schema?: string, filter?: string}>} options.tables
- *   - Tables to subscribe to. Each entry corresponds to one postgres_changes listener.
- * @param {() => void} options.onRefresh    - Callback invoked when a relevant change arrives.
- * @param {number} [options.debounceMs=500] - Debounce window in ms to batch rapid events.
+ * @param {string|null} options.userId       - Current user id. Pass null to disable.
+ * @param {string} options.channelKey        - Stable key for this subscription context.
+ * @param {Array<{table: string}>} options.tables - Retained for call-site compatibility.
+ * @param {() => void} options.onRefresh     - Callback invoked on each refresh tick.
+ * @param {number} [options.debounceMs=500]  - Debounce window used to batch ticks.
+ * @param {number} [options.pollMs=30000]    - Polling cadence.
  */
 export function useRealtimeRefresh({
   userId,
@@ -30,68 +30,33 @@ export function useRealtimeRefresh({
   tables,
   onRefresh,
   debounceMs = 500,
+  pollMs = 30_000,
 }) {
-  // Keep stable references so the effect doesn't re-run because of inline
-  // function/array identity changes.
   const onRefreshRef = useRef(onRefresh);
-  useEffect(() => {
-    onRefreshRef.current = onRefresh;
-  });
 
   useEffect(() => {
-    if (!userId || !channelKey || !tables?.length) return;
+    onRefreshRef.current = onRefresh;
+  }, [onRefresh]);
+
+  useEffect(() => {
+    if (!userId) return undefined;
 
     let mounted = true;
     let debounceTimer = null;
 
-    const scheduleRefresh = () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        if (mounted) {
-          onRefreshRef.current?.();
-        }
+    const interval = window.setInterval(() => {
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        if (mounted) onRefreshRef.current?.();
       }, debounceMs);
-    };
-
-    let channel;
-    try {
-      channel = supabase.channel(channelKey);
-
-      for (const { table, schema = "public", filter } of tables) {
-        const opts = { event: "*", schema, table };
-        if (filter) opts.filter = filter;
-        channel.on("postgres_changes", opts, scheduleRefresh);
-      }
-
-      channel.subscribe((status, err) => {
-        if (err) {
-          console.warn(
-            `[useRealtimeRefresh] Channel "${channelKey}" subscription error:`,
-            err?.message ?? err
-          );
-        }
-        if (status === "CHANNEL_ERROR") {
-          console.warn(
-            `[useRealtimeRefresh] Channel "${channelKey}" reported CHANNEL_ERROR — Realtime may not be enabled for this table.`
-          );
-        }
-      });
-    } catch (err) {
-      console.warn(
-        `[useRealtimeRefresh] Failed to create channel "${channelKey}":`,
-        err?.message ?? err
-      );
-    }
+    }, pollMs);
 
     return () => {
       mounted = false;
-      if (debounceTimer) clearTimeout(debounceTimer);
-      if (channel) {
-        supabase.removeChannel(channel).catch(() => {});
-      }
+      window.clearInterval(interval);
+      if (debounceTimer) window.clearTimeout(debounceTimer);
     };
-  }, [userId, channelKey, debounceMs, tables]);
-  // Note: `tables` is intentionally in deps. Callers should pass a stable
-  // reference (e.g. a module-level constant) to avoid re-subscribing on every
-  // render.
+  }, [userId, channelKey, tables, debounceMs, pollMs]);
 }
+
+export default useRealtimeRefresh;

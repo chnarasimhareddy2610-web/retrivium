@@ -20,6 +20,17 @@ async function generateReferenceTag(itemStatus) {
   throw ApiError.conflict("Unable to generate unique reference tag after multiple attempts.");
 }
 
+/**
+ * Reporter id as a string.
+ * `reporterId` is a raw ObjectId in lean queries and a populated document in
+ * detail/create responses, so both shapes are handled explicitly.
+ */
+function reporterIdOf(reporter) {
+  if (!reporter) return null;
+  if (typeof reporter === "object" && reporter._id) return reporter._id.toString();
+  return String(reporter);
+}
+
 function serializeItem(item, includeReporter = false) {
   const obj = {
     id: item._id.toString(),
@@ -40,8 +51,8 @@ function serializeItem(item, includeReporter = false) {
     updatedAt: item.updatedAt,
   };
 
-  if (includeReporter && item.reporterId) {
-    obj.reporterId = item.reporterId.toString();
+  if (includeReporter) {
+    obj.reporterId = reporterIdOf(item.reporterId);
   }
 
   return obj;
@@ -64,7 +75,8 @@ async function existsWithTag(referenceTag) {
   return Item.exists({ referenceTag });
 }
 
-module.exports = {
+export {
+  reporterIdOf,
   generateReferenceTag,
   serializeItem,
   serializeItemListItem,

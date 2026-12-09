@@ -1,208 +1,298 @@
-import { supabase } from "./supabaseClient";
+import { apiRequest } from "./apiClient";
 import { hasValidCoords } from "./geo";
 
-const BUCKET = "item-images";
-const SIGNED_URL_EXPIRY = 60 * 60; // 1 hour in seconds
+/**
+ * Item service backed by the Express API (`/api/items`).
+ *
+ * The backend stores Cloudinary public ids (`imagePublicId`) instead of storage
+ * paths, and it is the authority for ownership: `reporterId` comes from the
+ * access token, never from this module.
+ */
+
+const PAGE_SIZE = 100;
+const MAX_PAGES = 10;
+
+/** Map a frontend item payload onto the POST/PATCH /api/items contract. */
+function toItemPayload(itemData = {}) {
+  const payload = {};
+
+  if (itemData.name !== undefined) payload.name = itemData.name;
+  if (itemData.description !== undefined) payload.description = itemData.description || null;
+  if (itemData.category !== undefined) payload.category = itemData.category;
+  if (itemData.status !== undefined) payload.status = itemData.status;
+  if (itemData.location !== undefined) payload.location = itemData.location;
+  if (itemData.zone !== undefined) payload.zone = itemData.zone || null;
+  if (itemData.latitude !== undefined) payload.latitude = itemData.latitude;
+  if (itemData.longitude !== undefined) payload.longitude = itemData.longitude;
+  if (itemData.imagePublicId !== undefined) payload.imagePublicId = itemData.imagePublicId;
+
+  return payload;
+}
 
 /**
- * Upload an image file to private item-images bucket.
- * Path: {userId}/{itemId}/photo.{ext}
- * Returns the storage path string, or throws.
+ * The backend caps a page at 100 items, so follow `pagination.hasMore` until
+ * every page is collected (bounded, so a bad response can never loop forever).
+ */
+async function fetchItemPages(buildPath) {
+  const items = [];
+
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const payload = await apiRequest(buildPath(page));
+    const pageItems = Array.isArray(payload?.data?.items) ? payload.data.items : [];
+    items.push(...pageItems);
+
+    if (!payload?.data?.pagination?.hasMore || pageItems.length === 0) break;
+  }
+
+  return items;
+}
+
+/**
+ * Ask the API whether signed Cloudinary uploads are configured.
+ * The signature endpoint validates configuration before it validates `itemId`,
+ * so a 400 means "configured" and a 503 means "not configured".
+ */
+async function assertImageUploadAvailable() {
+  try {
+    await apiRequest("/api/items/upload-signature");
+  } catch (error) {
+    if (error?.status === 503 || error?.code === "IMAGE_UPLOAD_UNAVAILABLE") {
+      throw new Error(
+        "Photo uploads are not configured on the server yet. Add CLOUDINARY_CLOUD_NAME, " +
+          "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET to server/.env, restart the API, " +
+          "then try again — or submit this report without a photo.",
+        { cause: error },
+      );
+    }
+    if (error?.status === 400) return;
+    throw error;
+  }
+}
+
+/**
+ * Upload an image through Cloudinary's signed upload flow.
+ * The browser only ever receives the signature, the API key and the cloud name;
+ * CLOUDINARY_API_SECRET stays on the server.
+ *
+ * Returns the stored `public_id`.
  */
 export async function uploadItemImage(file, userId, itemId) {
-  const ext = file.name.split(".").pop() || "jpg";
-  const path = `${userId}/${itemId}/photo.${ext}`;
+  if (!file) return null;
+  if (!userId) throw new Error("You must be signed in to upload a photo.");
+  if (!itemId) throw new Error("The report must exist before its photo can be uploaded.");
 
-  const { error } = await supabase.storage
-    .from(BUCKET)
-    .upload(path, file, { upsert: false, contentType: file.type });
+  const payload = await apiRequest(
+    `/api/items/upload-signature?itemId=${encodeURIComponent(itemId)}`,
+  );
+  const signature = payload?.data;
 
-  if (error) throw error;
-  return path;
+  if (!signature?.signature) {
+    throw new Error("The server did not return a Cloudinary upload signature.");
+  }
+
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("api_key", signature.apiKey);
+  formData.append("timestamp", String(signature.timestamp));
+  formData.append("public_id", signature.publicId);
+  if (signature.uploadPreset) formData.append("upload_preset", signature.uploadPreset);
+  formData.append("signature", signature.signature);
+
+  let response;
+  try {
+    response = await fetch(
+      `https://api.cloudinary.com/v1_1/${signature.cloudName}/image/upload`,
+      { method: "POST", body: formData },
+    );
+  } catch (error) {
+    throw new Error("Could not reach Cloudinary to upload the photo. Please try again.", {
+      cause: error,
+    });
+  }
+
+  const result = await response.json().catch(() => null);
+
+  if (!response.ok || !result?.public_id) {
+    throw new Error(result?.error?.message || "Cloudinary rejected the image upload.");
+  }
+
+  return result.public_id;
+}
+
+/** Delete a stored image (best-effort, owner-only — enforced by the API). */
+export async function deleteItemImage(publicId) {
+  if (!publicId) return false;
+
+  try {
+    await apiRequest(`/api/items/image/${encodeURIComponent(publicId)}`, { method: "DELETE" });
+    return true;
+  } catch (error) {
+    console.warn("Could not delete item image:", error.message);
+    return false;
+  }
 }
 
 /**
- * Delete a stored image from the bucket (best-effort).
+ * Resolve a stored public id into a short-lived signed delivery URL.
+ *
+ * The API authenticates the caller, resolves the image from MongoDB and signs
+ * the (time-limited) Cloudinary URL server-side, so no public or permanent
+ * image URL is ever constructed in the browser. Any failure returns null, which
+ * keeps ItemImage / CampusIncidentMap on their placeholder instead of a broken
+ * image.
  */
-export async function deleteItemImage(path) {
-  if (!path) return;
-  await supabase.storage.from(BUCKET).remove([path]);
-}
+export async function getSignedImageUrl(imagePath) {
+  if (!imagePath) return null;
 
-/**
- * Create a signed URL for displaying a private image.
- * Returns null if path is falsy.
- */
-export async function getSignedImageUrl(path) {
-  if (!path) return null;
-  const { data, error } = await supabase.storage
-    .from(BUCKET)
-    .createSignedUrl(path, SIGNED_URL_EXPIRY);
-  if (error) {
-    console.warn("Failed to create signed URL:", error.message);
+  try {
+    const payload = await apiRequest(
+      `/api/items/image-url?publicId=${encodeURIComponent(imagePath)}`,
+    );
+    return payload?.data?.url || null;
+  } catch (error) {
+    // Not configured, not found, or not signed in: show the placeholder.
+    console.warn("Could not resolve a signed image URL:", error?.message || error);
     return null;
   }
-  return data.signedUrl;
 }
 
-/**
- * Insert a new item record.
- * `itemData` should map to the Supabase `items` table columns.
- * Returns the inserted row.
- */
+/** Insert a new item; the reporter is taken from the access token. */
 export async function insertItem(itemData) {
-  const { data, error } = await supabase
-    .from("items")
-    .insert(itemData)
-    .select()
-    .single();
-  if (error) throw error;
-  return data;
+  const payload = await apiRequest("/api/items", {
+    method: "POST",
+    body: toItemPayload(itemData),
+  });
+
+  return payload.data.item;
 }
 
-/**
- * Update image_path on an existing item row.
- */
-export async function updateItemImagePath(id, imagePath) {
-  const { error } = await supabase
-    .from("items")
-    .update({ image_path: imagePath })
-    .eq("id", id);
-  if (error) throw error;
+/** Attach (or replace) the stored Cloudinary public id on an item. */
+export async function updateItemImagePath(id, imagePublicId) {
+  const payload = await apiRequest(`/api/items/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: { imagePublicId },
+  });
+
+  return payload.data.item;
 }
 
-/**
- * Fetch all items for Browse — ordered newest first.
- */
+/** Fetch every item for Browse (newest first, paged). */
 export async function fetchAllItems() {
-  const { data, error } = await supabase
-    .from("items")
-    .select("*")
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  return data;
+  return fetchItemPages((page) => `/api/items?page=${page}&limit=${PAGE_SIZE}`);
 }
 
-/**
- * Fetch items reported by the current authenticated user.
- */
+/** Fetch only the signed-in user's reports (server-scoped ownership). */
 export async function fetchMyItems(userId) {
-  const { data, error } = await supabase
-    .from("items")
-    .select("*")
-    .eq("reporter_id", userId)
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  return data;
+  if (!userId) return [];
+  return fetchItemPages((page) => `/api/items?mine=true&page=${page}&limit=${PAGE_SIZE}`);
+}
+
+/** Fetch every item for the Security Desk console (Security/Admin only). */
+export async function fetchSecurityItems() {
+  return fetchItemPages((page) => `/api/security/items?page=${page}&limit=${PAGE_SIZE}`);
 }
 
 /**
- * Main entry point: create a report (upload image if provided, insert row).
+ * Create a report: insert the row, then attach the photo when one was chosen.
  *
- * Strategy: Option A — UUID generated client-side.
- *   1. Generate UUID.
- *   2. Upload image (if any) using that UUID as path segment.
- *   3. Insert DB row with same UUID.
- *   4. On DB failure: attempt to delete the orphaned image.
- *
- * Returns the final inserted DB row.
+ * The photo is uploaded after the insert because the signature endpoint signs a
+ * public id derived from an existing item the caller owns. Availability is
+ * checked first, so a server without Cloudinary credentials fails before any
+ * row is created.
  */
-export async function createReport({ userId, name, location, status, category, description, imageFile, latitude, longitude, zone }) {
-  // Generate a UUID for this item
-  const itemId = crypto.randomUUID();
-  const referenceTag = `REP-${Math.floor(1000 + Math.random() * 9000)}`;
+export async function createReport({
+  userId,
+  name,
+  location,
+  status,
+  category,
+  description,
+  imageFile,
+  latitude,
+  longitude,
+  zone,
+}) {
+  if (!userId) throw new Error("You must be signed in to submit a report.");
+  if (!name?.trim()) throw new Error("Item name is required.");
+  if (!location?.trim()) throw new Error("Location is required.");
 
-  let imagePath = null;
+  if (imageFile) await assertImageUploadAvailable();
 
-  // Step 1: Upload image if provided
-  if (imageFile) {
-    imagePath = await uploadItemImage(imageFile, userId, itemId);
-  }
-
-  // Map UI status ('Lost' | 'Found') to lowercase DB enum ('lost' | 'found')
   const dbStatus = (status || "Lost").toLowerCase();
+  const coords = hasValidCoords(latitude, longitude)
+    ? { latitude: Number(latitude), longitude: Number(longitude) }
+    : { latitude: null, longitude: null };
 
-  // Optional GPS position. Only persisted when BOTH coordinates are valid —
-  // otherwise NULL is stored. We never fabricate a position.
-  const hasCoords = hasValidCoords(latitude, longitude);
-  const lat = hasCoords ? Number(latitude) : null;
-  const lng = hasCoords ? Number(longitude) : null;
-
-  // Step 2: Insert DB row
-  const itemData = {
-    id: itemId,
-    reporter_id: userId,
+  const item = await insertItem({
     name: name.trim(),
-    description: description?.trim() || `${status} item reported at ${location.trim()}`,
+    description: description?.trim() || `${status || "Lost"} item reported at ${location.trim()}`,
     category: category || "Other",
     status: dbStatus,
     location: location.trim(),
     zone: zone || null,
-    latitude: lat,
-    longitude: lng,
-    // Custody stage: a freshly reported found item starts waiting at the
-    // Security Desk. Lost items have no custody stage (NULL).
-    recovery_state: dbStatus === "found" ? "at_security" : null,
-    image_path: imagePath,
-    reference_tag: referenceTag,
-    custody_info: dbStatus === "found" ? "Held at Security Desk" : null,
-  };
+    ...coords,
+  });
+
+  if (!imageFile) return item;
 
   try {
-    const row = await insertItem(itemData);
-    return row;
-  } catch (dbError) {
-    // Cleanup orphaned image on DB failure (best-effort)
-    if (imagePath) {
-      await deleteItemImage(imagePath).catch(() => {});
-    }
-    throw dbError;
+    const publicId = await uploadItemImage(imageFile, userId, item.id);
+    await updateItemImagePath(item.id, publicId);
+    return { ...item, imagePublicId: publicId };
+  } catch (error) {
+    // The report already exists; say so instead of implying nothing was saved.
+    throw new Error(`Your report was saved, but the photo could not be attached: ${error.message}`, {
+      cause: error,
+    });
   }
 }
 
 /**
- * Normalize a DB row to the shape the existing UI expects.
- * Fills in all fields used by FeedList, ReportsPage, etc.
+ * Normalize an API item into the shape the existing UI expects.
  */
 export function normalizeDbItem(row) {
-  // Map DB status ('lost' | 'found' | 'resolved') back to UI status ('Lost' | 'Found' | 'Resolved')
-  const uiStatus = row.status
-    ? row.status.charAt(0).toUpperCase() + row.status.slice(1).toLowerCase()
-    : "Lost";
+  if (!row) return null;
 
-  // Optional GPS coordinates — keep as numbers when present and valid,
-  // otherwise null (older rows have no coordinates at all).
+  const rawStatus = row.status || "lost";
+  const uiStatus = rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1).toLowerCase();
+
   const coords = hasValidCoords(row.latitude, row.longitude)
     ? { latitude: Number(row.latitude), longitude: Number(row.longitude) }
     : { latitude: null, longitude: null };
 
+  const createdAt = row.createdAt || row.created_at || null;
+  const imagePublicId = row.imagePublicId || row.image_path || null;
+  const reporterId = row.reporterId || row.reporter_id || null;
+
   return {
-    id: row.id,
+    id: row.id || row._id,
     name: row.name,
     location: row.location,
     zone: row.zone || null,
     latitude: coords.latitude,
     longitude: coords.longitude,
     // Custody/recovery stage (at_security | claim_approved | handed_over).
-    // NULL for lost items and for rows created before the lifecycle existed.
-    recoveryState: row.recovery_state || null,
+    recoveryState: row.recoveryState || row.recovery_state || null,
     status: uiStatus,
     category: row.category || "Other",
-    date: row.created_at
-      ? new Date(row.created_at).toLocaleDateString("en-IN", {
+    date: createdAt
+      ? new Date(createdAt).toLocaleDateString("en-IN", {
           day: "2-digit",
           month: "short",
           year: "numeric",
         })
       : "",
-    tag: row.reference_tag || "",
+    tag: row.referenceTag || row.reference_tag || "",
     description: row.description || "",
-    custody: row.custody_info || null,
-    reportedBy: row.reporter_id, // UUID; can be resolved to name later
-    image: null, // signed URL resolved separately per-component via getSignedImageUrl
-    image_path: row.image_path || null,
+    custody: row.custodyInfo || row.custody_info || null,
+    reportedBy: reporterId, // user id; compared with the signed-in user
+    image: null,
+    // ItemImage/CampusIncidentMap still receive a public id here; delivery is
+    // not exposed by the API yet, so they fall back to the placeholder.
+    image_path: imagePublicId,
+    imagePublicId,
     markerId: null,
     _fromDb: true,
-    created_at: row.created_at || null,
+    created_at: createdAt,
   };
 }
