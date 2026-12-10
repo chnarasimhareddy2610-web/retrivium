@@ -17,6 +17,9 @@ export const API_URL = (RAW_API_URL || (import.meta.env.DEV ? DEV_FALLBACK_URL :
   "",
 );
 
+const IS_DEMO_MODE =
+  Boolean(import.meta.env.DEV) && import.meta.env.VITE_DEMO_MODE === "true";
+
 let accessToken = null;
 let refreshPromise = null;
 const authExpiredListeners = new Set();
@@ -38,6 +41,7 @@ export function clearAccessToken() {
 
 /**
  * Subscribe to "the session is gone" events (refresh failed permanently).
+ * Listeners receive `{ status, code, message }` for the failed refresh.
  * Returns an unsubscribe function.
  */
 export function onAuthExpired(listener) {
@@ -45,10 +49,10 @@ export function onAuthExpired(listener) {
   return () => authExpiredListeners.delete(listener);
 }
 
-function notifyAuthExpired() {
+function notifyAuthExpired(reason = null) {
   for (const listener of authExpiredListeners) {
     try {
-      listener();
+      listener(reason);
     } catch (error) {
       console.error("Auth-expired listener failed:", error);
     }
@@ -64,6 +68,77 @@ export class ApiError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+/**
+ * Extract per-field messages from an ApiError's `details` array
+ * (`[{ field, message }]`) into `{ [field]: message }`.
+ */
+export function getFieldErrors(error) {
+  const details = error?.details;
+  if (!Array.isArray(details) || details.length === 0) return {};
+
+  const fieldErrors = {};
+  for (const item of details) {
+    const field = item?.field ? String(item.field) : "";
+    const message = item?.message ? String(item.message) : "";
+    if (field && message && !fieldErrors[field]) {
+      fieldErrors[field] = message;
+    }
+  }
+  return fieldErrors;
+}
+
+/**
+ * Convert an ApiError or Error into a safe, user-facing message without
+ * exposing internal stack traces.
+ */
+export function formatApiErrorMessage(error, fallback = "Something went wrong. Please try again.") {
+  if (!error) return fallback;
+  if (typeof error === "string") return error;
+
+  const code = error.code;
+  const status = Number(error.status) || 0;
+  const rawMessage = typeof error.message === "string" && error.message.trim() ? error.message.trim() : "";
+
+  if (code === "REFRESH_TOKEN_REUSED") {
+    return "Your session was reset because an older sign-in token was reused. Please sign in again.";
+  }
+  if (
+    code === "NO_REFRESH_TOKEN" ||
+    code === "INVALID_REFRESH_TOKEN" ||
+    code === "NO_ACCESS_TOKEN" ||
+    code === "INVALID_ACCESS_TOKEN"
+  ) {
+    return "Your session has expired. Please sign in again.";
+  }
+  if (code === "INVALID_CREDENTIALS") {
+    return rawMessage || "Invalid email or password.";
+  }
+  if (code === "RATE_LIMITED" || status === 429) {
+    return rawMessage || "Too many requests. Please wait a moment and try again.";
+  }
+  if (code === "INSUFFICIENT_ROLE") {
+    return "You do not have permission to perform this action.";
+  }
+  if (code === "ORIGIN_NOT_ALLOWED") {
+    return "This request was blocked because the app origin is not allowed by the API.";
+  }
+  if (code === "VALIDATION_ERROR") {
+    const firstDetail = Array.isArray(error.details) ? error.details[0]?.message : null;
+    if (firstDetail && (!rawMessage || rawMessage === "Validation failed.")) {
+      return firstDetail;
+    }
+    return rawMessage || "Please check the highlighted fields and try again.";
+  }
+  if (code === "IMAGE_UPLOAD_UNAVAILABLE") {
+    return rawMessage || "Photo uploads are not configured on the server.";
+  }
+  if (status >= 500) {
+    return "A server error occurred. Please try again shortly.";
+  }
+
+  return rawMessage || fallback;
 }
 
 function parseJson(text) {
@@ -90,6 +165,15 @@ function resolveUrl(path) {
  * Concurrent callers share one in-flight request.
  */
 export function refreshAccessToken() {
+  if (IS_DEMO_MODE) {
+    return Promise.reject(
+      new ApiError("Auth refresh is disabled in demo mode.", {
+        status: 0,
+        code: "DEMO_MODE",
+      }),
+    );
+  }
+
   if (!refreshPromise) {
     refreshPromise = (async () => {
       let response;
@@ -110,15 +194,26 @@ export function refreshAccessToken() {
       const payload = parseJson(await response.text());
 
       if (!response.ok || !payload?.success) {
+        const errorCode =
+          payload?.error?.code ||
+          (response.status === 429 ? "RATE_LIMITED" : "REFRESH_FAILED");
+        const errorMessage =
+          payload?.error?.message || "Your session has expired. Please sign in again.";
+        const errorDetails = Array.isArray(payload?.error?.details)
+          ? payload.error.details
+          : null;
+
         clearAccessToken();
-        notifyAuthExpired();
-        throw new ApiError(
-          payload?.error?.message || "Your session has expired. Please sign in again.",
-          {
-            status: response.status,
-            code: payload?.error?.code || "REFRESH_FAILED",
-          },
-        );
+        notifyAuthExpired({
+          status: response.status,
+          code: errorCode,
+          message: errorMessage,
+        });
+        throw new ApiError(errorMessage, {
+          status: response.status,
+          code: errorCode,
+          details: errorDetails,
+        });
       }
 
       setAccessToken(payload.data?.accessToken);
@@ -154,13 +249,23 @@ async function sendRequest(path, { method = "GET", body, token = null } = {}) {
 
   const payload = parseJson(await response.text());
 
-  if (!response.ok) {
+  if (!response.ok || payload?.success === false) {
+    const fallbackCode =
+      response.status === 429
+        ? "RATE_LIMITED"
+        : response.status === 403
+        ? "FORBIDDEN"
+        : "REQUEST_FAILED";
+
     throw new ApiError(
-      payload?.error?.message || `Request failed with status ${response.status}.`,
+      payload?.error?.message ||
+        (response.ok
+          ? "The API returned an unsuccessful response."
+          : `Request failed with status ${response.status}.`),
       {
         status: response.status,
-        code: payload?.error?.code || "REQUEST_FAILED",
-        details: payload?.error?.details ?? null,
+        code: payload?.error?.code || fallbackCode,
+        details: Array.isArray(payload?.error?.details) ? payload.error.details : null,
       },
     );
   }
@@ -179,6 +284,13 @@ async function sendRequest(path, { method = "GET", body, token = null } = {}) {
  * @param {boolean} [options.retryOn401] Retry once after a successful refresh.
  */
 export async function apiRequest(path, { method = "GET", body, auth = true, retryOn401 = true } = {}) {
+  if (IS_DEMO_MODE && typeof path === "string" && path.startsWith("/api/auth/")) {
+    throw new ApiError("Authentication requests are disabled in demo mode.", {
+      status: 0,
+      code: "DEMO_MODE",
+    });
+  }
+
   try {
     return await sendRequest(path, { method, body, token: auth ? accessToken : null });
   } catch (error) {

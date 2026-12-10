@@ -1,6 +1,8 @@
 import { Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { AppDataProvider } from "./context/AppDataContext";
+import { GlassShatterProvider } from "./context/GlassShatterContext";
+import { ToastProvider } from "./components/ui/Toast";
 import ProtectedRoute from "./components/auth/ProtectedRoute";
 import RoleProtectedRoute from "./components/auth/RoleProtectedRoute";
 import AppShell from "./components/layout/AppShell";
@@ -14,12 +16,15 @@ import ProfilePage from "./pages/ProfilePage";
 import SecurityDeskPage from "./pages/SecurityDeskPage";
 import LoginPage from "./pages/auth/LoginPage";
 import ReportFormPage from "./pages/ReportFormPage";
+import ItemDetailsPage from "./pages/ItemDetailsPage";
 
 function App() {
   return (
     <AuthProvider>
       <AppDataProvider>
-        <Routes>
+        <ToastProvider>
+          <GlassShatterProvider>
+            <Routes>
           {/* Public & Authentication Routes */}
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -31,6 +36,7 @@ function App() {
             <Route element={<AppShell />}>
               <Route path="/dashboard" element={<DashboardPage />} />
               <Route path="/browse" element={<BrowsePage />} />
+              <Route path="/items/:id" element={<ItemDetailsPage />} />
               <Route path="/reports" element={<ReportsPage />} />
               <Route path="/reports/lost" element={<ReportFormPage mode="Lost" />} />
               <Route path="/reports/found" element={<ReportFormPage mode="Found" />} />
@@ -47,7 +53,9 @@ function App() {
 
           {/* Catch-all Fallback */}
           <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+          </Routes>
+          </GlassShatterProvider>
+        </ToastProvider>
       </AppDataProvider>
     </AuthProvider>
   );

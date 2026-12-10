@@ -4,6 +4,14 @@ import {
   CLAIM_FEEDBACK_MAX_LENGTH,
   claimEvidenceLengthError,
 } from "./claimEvidence";
+import {
+  approveDemoClaim,
+  createDemoClaim,
+  getAllDemoClaims,
+  getDemoClaims,
+  IS_DEMO_MODE,
+  rejectDemoClaim,
+} from "./demoData";
 
 /**
  * Claim service backed by the Express API (`/api/claims`).
@@ -22,6 +30,7 @@ import {
  */
 export async function fetchMyClaims(userId) {
   if (!userId) return [];
+  if (IS_DEMO_MODE) return getDemoClaims();
 
   const payload = await apiRequest("/api/claims?mine=true");
   return payload?.data?.claims ?? [];
@@ -69,6 +78,16 @@ export async function createClaim({
   });
   if (evidenceError) throw new Error(evidenceError);
 
+  if (IS_DEMO_MODE) {
+    return createDemoClaim({
+      itemId,
+      notes: trimmedNotes,
+      distinguishingFeatures,
+      knownContents,
+      contextDetails,
+    });
+  }
+
   const payload = await apiRequest("/api/claims", {
     method: "POST",
     body: {
@@ -88,6 +107,8 @@ export async function createClaim({
  * rejects students and only ever returns their own claims).
  */
 export async function fetchAllClaimsForSecurity(query = {}) {
+  if (IS_DEMO_MODE) return getAllDemoClaims(query);
+
   const params = new URLSearchParams();
   if (query.status) params.set("status", query.status);
   if (query.itemId) params.set("itemId", query.itemId);
@@ -103,6 +124,7 @@ export async function fetchAllClaimsForSecurity(query = {}) {
  */
 export async function approveClaim({ claimId }) {
   if (!claimId) throw new Error("Missing parameters to approve claim.");
+  if (IS_DEMO_MODE) return approveDemoClaim({ claimId });
 
   const payload = await apiRequest(`/api/claims/${encodeURIComponent(claimId)}/approve`, {
     method: "POST",
@@ -124,6 +146,10 @@ export async function rejectClaim({ claimId, rejectionReason }) {
     throw new Error(
       `Rejection feedback is too long (${feedback.length}/${CLAIM_FEEDBACK_MAX_LENGTH} characters). Shorten it and try again.`,
     );
+  }
+
+  if (IS_DEMO_MODE) {
+    return rejectDemoClaim({ claimId, rejectionReason: feedback || null });
   }
 
   const payload = await apiRequest(`/api/claims/${encodeURIComponent(claimId)}/reject`, {
@@ -171,14 +197,19 @@ export function normalizeDbClaim(row) {
 
   return {
     id: row.id || row._id,
-    itemId: row.itemId || row.item_id || item?.id || null,
+    itemId:
+      (typeof row.itemId === "object" ? row.itemId?.id || row.itemId?._id : row.itemId) ||
+      row.item_id ||
+      item?.id ||
+      item?._id ||
+      null,
     itemName: item?.name || "Found Item",
     itemLocation: item?.location || "",
     itemCategory: item?.category || "Other",
     itemImagePath: item?.imagePublicId ?? item?.image_path ?? null,
     itemStatus: item?.status || "found",
     status: mapClaimStatus(row.status),
-    rawStatus: row.status,
+    rawStatus: row.status ? String(row.status).toLowerCase().trim() : "",
     date: createdAt
       ? new Date(createdAt).toLocaleDateString("en-IN", {
           day: "2-digit",
@@ -216,4 +247,91 @@ function mapClaimStatus(status) {
     default:
       return "Pending";
   }
+}
+
+export const ACTIVE_CLAIM_STATUSES = new Set(["pending", "under_review", "approved"]);
+
+/** Return normalized lowercase claim status (`pending`, `under_review`, `approved`, `rejected`). */
+export function getNormalizedClaimStatus(claim) {
+  const raw = claim?.rawStatus ?? claim?.status ?? "";
+  const normalized = String(raw).toLowerCase().trim();
+  if (normalized === "under review") return "under_review";
+  return normalized;
+}
+
+/** True when a claim is still active (`pending`, `under_review`, or `approved`). */
+export function isActiveClaim(claim) {
+  return ACTIVE_CLAIM_STATUSES.has(getNormalizedClaimStatus(claim));
+}
+
+/** Collect string item IDs that already have an active claim. */
+export function getActiveClaimedItemIds(claims = []) {
+  const ids = new Set();
+  for (const claim of claims) {
+    if (claim?.itemId && isActiveClaim(claim)) {
+      ids.add(String(claim.itemId));
+    }
+  }
+  return ids;
+}
+
+/**
+ * Evaluate whether a found item can be claimed by the current user.
+ * Shared across the manual claim dropdown, `/claims?itemId=...`, and submit checks.
+ */
+export function getItemClaimEligibility(
+  item,
+  { userId = null, isSecurity = false, activeClaimedItemIds = new Set() } = {},
+) {
+  if (isSecurity) {
+    return {
+      eligible: false,
+      status: "unavailable",
+      message: "Security Desk and Admin users review claims here rather than submitting student claims.",
+    };
+  }
+  if (!item || !item._fromDb) {
+    return {
+      eligible: false,
+      status: "invalid",
+      message: "The requested item could not be found or is no longer available to claim.",
+    };
+  }
+  if (userId && item.reportedBy === userId) {
+    return {
+      eligible: false,
+      status: "own",
+      message: "You cannot claim an item that you reported.",
+    };
+  }
+  if (item.recoveryState === "handed_over") {
+    return {
+      eligible: false,
+      status: "unavailable",
+      message: "This item has already been handed over to its owner.",
+    };
+  }
+  if (item.recoveryState === "claim_approved") {
+    return {
+      eligible: false,
+      status: "unavailable",
+      message: "An ownership claim for this item has already been approved.",
+    };
+  }
+  if (item.status !== "Found") {
+    return {
+      eligible: false,
+      status: "unavailable",
+      message: "Claims can only be filed on found items awaiting recovery.",
+    };
+  }
+  if (activeClaimedItemIds.has(String(item.id))) {
+    return {
+      eligible: false,
+      status: "already_claimed",
+      message: "You already have an active claim for this item.",
+    };
+  }
+
+  return { eligible: true, status: "eligible", message: "" };
 }

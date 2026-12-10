@@ -1,3 +1,5 @@
+import RetriviumLogo from "../brand/RetriviumLogo";
+
 export default function Header() {
   return (
     <header className="fixed top-0 inset-x-0 z-50 bg-surface/90 backdrop-blur-xl shadow-[0_1px_8px_rgba(15,23,42,0.04)] pt-safe">
@@ -10,11 +12,7 @@ export default function Header() {
           >
             <span className="material-symbols-outlined text-[24px]">arrow_back</span>
           </button>
-          <img
-            alt="Retrivium Wordmark Logo"
-            className="h-7 w-auto object-contain flex-shrink-0"
-            src="https://lh3.googleusercontent.com/aida/AEtjO1WUYf9HgtGH-X7mAiSdSttv2vd08DUxEbTSQgpXH-vZeTZlAa0BDcdsEKq2Txa3eKwN_3Zqf3CoondLtNFus-Q7usUaooFo7zOlr9yFhHuqWfC3FP8ux8QrfS_I_3MDPOGNnibtY_8Q00PSqWBzewIKS5pvfaoqWMjVKIzboiw5d9HDjulcgJaK8X4ABgEoSW_IeybbFZCegKUnuKeednMjkbGcxwfe5Yl4MRoX-fHwyI_TyIWgY7dHwx4"
-          />
+          <RetriviumLogo variant="emblem" size="sm" />
           <div className="flex flex-col min-w-0">
             <h1 className="font-headline-sm text-headline-sm text-on-surface truncate leading-tight">
               Campus Map & Feed

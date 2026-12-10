@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import emblemSrc from "../assets/brand/retrivium-emblem.png";
 
 function Navbar() {
   const [scrolled, setScrolled] = useState(false);
@@ -35,15 +36,16 @@ function Navbar() {
 
         {/* Logo */}
         <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <div style={{
-            width: "32px", height: "32px",
-            background: "linear-gradient(135deg, var(--cyan), var(--blue))",
-            borderRadius: "9px",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            fontFamily: "var(--font-display)",
-            fontWeight: 800, fontSize: "14px", color: "#000",
-            boxShadow: "0 0 16px rgba(6,182,212,0.3)",
-          }}>R</div>
+          <img
+            src={emblemSrc}
+            alt="Retrivium"
+            style={{
+              width: "34px",
+              height: "34px",
+              borderRadius: "8px",
+              objectFit: "contain",
+            }}
+          />
           <span style={{
             fontFamily: "var(--font-display)",
             fontWeight: 700, fontSize: "16px", color: "var(--text-primary)",

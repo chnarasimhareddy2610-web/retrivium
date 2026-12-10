@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useAppData } from "../context/AppDataContext";
@@ -10,18 +10,30 @@ import {
   rejectClaim,
 } from "../lib/claimService";
 import { completeHandover } from "../lib/handoverService";
+import { formatApiErrorMessage, getFieldErrors } from "../lib/apiClient";
 import ItemImage from "../components/common/ItemImage";
 import { CLAIM_FEEDBACK_MAX_LENGTH } from "../lib/claimEvidence";
-
+import { CATEGORIES } from "../data/dummyData";
 import { isSecurityOrAdminRole } from "../lib/roleUtils";
 import { useRealtimeRefresh } from "../hooks/useRealtimeRefresh";
+import {
+  Button,
+  ClaimTimeline,
+  Drawer,
+  EmptyState,
+  ErrorState,
+  Field,
+  ItemCard,
+  MetricTile,
+  Modal,
+  SearchBar,
+  Skeleton,
+  StatusBadge,
+  fieldControlClassName,
+  useToast,
+} from "../components/ui";
 
-// Tables that Security Desk cares about — outside the component for stable
-// array identity so the subscription doesn’t re-create on every render.
-const SECURITY_REALTIME_TABLES = [
-  { table: "claims" },
-  { table: "items" },
-];
+const SECURITY_REALTIME_TABLES = [{ table: "claims" }, { table: "items" }];
 
 const RECOVERY_STAGE_LABELS = {
   at_security: "Held by Security",
@@ -29,162 +41,11 @@ const RECOVERY_STAGE_LABELS = {
   handed_over: "Handed Over",
 };
 
-function Card({ icon, title, value, color, onClick }) {
-  const colorStyles = {
-    primary: "bg-primary-container text-on-primary-container",
-    secondary: "bg-secondary-container text-on-secondary-container",
-    tertiary: "bg-tertiary-container text-on-tertiary-container",
-    error: "bg-error-container text-on-error-container",
-  }[color] || "bg-surface-container-high text-on-surface-variant";
-
-  const dotColor = {
-    primary: "bg-primary",
-    secondary: "bg-secondary",
-    tertiary: "bg-tertiary",
-    error: "bg-error",
-  }[color] || "bg-outline";
-
-  return (
-    <button
-      onClick={onClick}
-      className="bg-surface-container-lowest border border-outline-variant/20 rounded-xl p-4 transition-colors hover:shadow-md"
-    >
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-label-sm text-on-surface-variant uppercase">
-            <span className="material-symbols-outlined text-[16px]">{icon}</span>
-            {title}
-          </div>
-          <p className={`text-display-lg mt-1 ${colorStyles.split(" ")[1] || "text-on-surface"}`}>
-            {value}
-          </p>
-        </div>
-        <span className={`w-2.5 h-2.5 rounded-full ${dotColor}`} />
-      </div>
-    </button>
-  );
-}
-
-function ItemCard({ item, claim, handoverClaim, isSelected, onSelect }) {
-  const status =
-    item.status.toUpperCase() + " · " + (item.recoveryState ? RECOVERY_STAGE_LABELS[item.recoveryState]?.toUpperCase() || "—" : "No stage");
-
-  return (
-    <div
-      className={`bg-surface-container-lowest border rounded-xl p-4 transition-colors shadow-sm ${
-        isSelected
-          ? "border-secondary ring-2 ring-secondary/30 shadow-md"
-          : "border-outline-variant/20 hover:shadow-md hover:border-outline-variant/30"
-      }`}
-    >
-      <div className="flex flex-col gap-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            {item.image_path ? (
-              <div className="w-14 h-14 rounded-lg bg-surface-container overflow-hidden flex-shrink-0">
-                <ItemImage imagePath={item.image_path} alt={item.name} className="w-full h-full object-cover" />
-              </div>
-            ) : (
-              <div className="w-14 h-14 rounded-lg bg-surface-container flex items-center justify-center">
-                <span className="material-symbols-outlined text-outline text-2xl">image</span>
-              </div>
-            )}
-            <div className="min-w-0">
-              <p className="text-label-md text-on-surface font-medium truncate">{item.name}</p>
-              <p className="text-body-sm text-on-surface-variant truncate">{item.location}</p>
-              <div className="flex items-center gap-2 mt-1">
-                <span className="font-code-sm text-outline text-[11px]">{item.tag || "—"}</span>
-                <span className="text-on-surface-variant/50">·</span>
-                <span className="text-[11px] text-outline/70">{item.zone ? item.zone : "—"}</span>
-                {item.latitude != null && item.longitude != null && (
-                  <>
-                    <span className="text-on-surface-variant/50">·</span>
-                    <span className="text-[11px] text-outline/70">
-                      {item.latitude.toFixed(5)}, {item.longitude.toFixed(5)}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-col items-end gap-1 flex-shrink-0">
-            <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-              item.status === "Found"
-                ? "bg-tertiary-container/20 text-tertiary"
-                : "bg-error-container/20 text-error"
-            }`}>
-              {status}
-            </span>
-            <div className="text-[11px] text-outline font-mono">{item.date || "—"}</div>
-          </div>
-        </div>
-
-        {claim && (
-          <div className="flex items-center justify-between text-body-sm">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                claim.rawStatus === "pending"
-                  ? "bg-surface-container-high text-on-surface-variant"
-                  : claim.rawStatus === "under_review"
-                  ? "bg-primary-container/20 text-primary"
-                  : claim.rawStatus === "approved"
-                  ? "bg-tertiary-container/20 text-tertiary"
-                  : "bg-error-container/20 text-error"
-              }`}>
-                {claim.status}
-              </span>
-              <span className="text-on-surface-variant/70 truncate">Claimant: {claim.claimantName}</span>
-            </div>
-            <button
-              onClick={onSelect}
-              className="text-primary hover:underline font-label-sm flex-shrink-0 ml-2"
-            >
-              Review
-            </button>
-          </div>
-        )}
-
-        {handoverClaim && (
-          <div className="flex items-center justify-between border-t border-outline-variant/20 pt-2">
-            <div className="flex items-center gap-2 text-body-sm text-on-surface-variant">
-              <span className="material-symbols-outlined text-[14px] text-tertiary">verified</span>
-              Ready for handover
-            </div>
-            <button
-              onClick={onSelect}
-              className="px-4 py-1.5 bg-secondary text-on-secondary rounded-lg font-label-sm hover:bg-secondary-container transition-colors flex items-center gap-1.5"
-            >
-              <span className="material-symbols-outlined text-[16px]">handshake</span>
-              Details
-            </button>
-          </div>
-        )}
-
-        {(!claim && item.recoveryState !== "handed_over") && (
-          <div className="flex items-center justify-between">
-            <div className="text-body-sm text-on-surface-variant">
-              {item.recoveryState === "at_security"
-                ? "Found item held at the Security Desk."
-                : "No claim decision yet."}
-            </div>
-            <button
-              onClick={() => onSelect()}
-              className="text-body-sm text-on-surface-variant font-medium hover:text-on-surface transition-colors"
-            >
-              View details
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export default function SecurityDeskPage() {
   const { user, profile, loading: authLoading } = useAuth();
   const { refreshItems } = useAppData();
   const navigate = useNavigate();
+  const { addToast } = useToast();
 
   const userRole = profile?.role || user?.role || user?.user_metadata?.role;
   const isAuthorized = authLoading ? false : isSecurityOrAdminRole(userRole);
@@ -196,10 +57,10 @@ export default function SecurityDeskPage() {
 
   const [activeTable, setActiveTable] = useState("at_security");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedItemId, setSelectedItemId] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("All");
+  const [sortBy, setSortBy] = useState("newest"); // newest | oldest | name | zone
   const [selectedItem, setSelectedItem] = useState(null);
-  const [actionError, setActionError] = useState("");
-  const [actionSuccess, setActionSuccess] = useState("");
+  const [selectedClaimOverride, setSelectedClaimOverride] = useState(null);
 
   const loadData = useCallback(() => {
     if (!user?.id) return () => {};
@@ -215,7 +76,7 @@ export default function SecurityDeskPage() {
       .catch((err) => {
         if (!active) return;
         console.warn("SecurityDesk load error:", err.message);
-        setError("Unable to load recovery console data. Please refresh.");
+        setError(formatApiErrorMessage(err, "Unable to load recovery console data. Please refresh."));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -228,14 +89,9 @@ export default function SecurityDeskPage() {
 
   useEffect(() => {
     if (authLoading || !user?.id) return;
-    const cleanup = loadData();
-    return cleanup;
+    return loadData();
   }, [authLoading, user?.id, loadData]);
 
-  // Realtime: re-invoke loadData when any claim or item changes.
-  // Security staff see live updates when students submit claims or when items
-  // switch recovery stages (claim_approved, handed_over).
-  // loadData is already stable (useCallback), so passing it as onRefresh is safe.
   useRealtimeRefresh({
     userId: isAuthorized ? user?.id : null,
     channelKey: "security-desk-sync",
@@ -243,559 +99,873 @@ export default function SecurityDeskPage() {
     onRefresh: loadData,
   });
 
-  function clearHighlights() {
-    setSelectedItemId("");
-    setSelectedItem(null);
-    setActionError("");
-    setActionSuccess("");
-  }
+  const findApprovedClaimForItem = useCallback(
+    (itemId) => {
+      if (!itemId || !Array.isArray(claims)) return null;
+      return claims.find((c) => c.itemId === itemId && c.rawStatus === "approved") || null;
+    },
+    [claims],
+  );
 
-  function findApprovedClaimForItem(itemId) {
-    if (!itemId || !Array.isArray(claims)) return null;
-    return claims.find((c) => c.itemId === itemId && c.rawStatus === "approved") || null;
-  }
+  const findActiveClaimForItem = useCallback(
+    (itemId) => {
+      if (!itemId || !Array.isArray(claims)) return null;
+      return (
+        claims.find((c) => c.itemId === itemId && c.rawStatus === "approved") ||
+        claims.find((c) => c.itemId === itemId && c.rawStatus === "under_review") ||
+        claims.find((c) => c.itemId === itemId && c.rawStatus === "pending") ||
+        claims.find((c) => c.itemId === itemId) ||
+        null
+      );
+    },
+    [claims],
+  );
 
-  function findActiveClaimForItem(itemId) {
-    if (!itemId || !Array.isArray(claims)) return null;
-    return (
-      claims.find((c) => c.itemId === itemId && c.rawStatus === "approved") ||
-      claims.find((c) => c.itemId === itemId && c.rawStatus === "under_review") ||
-      claims.find((c) => c.itemId === itemId && c.rawStatus === "pending") ||
-      claims.find((c) => c.itemId === itemId) ||
-      null
-    );
-  }
+  const claimableForHandover = useCallback(
+    (item) => {
+      if (!item || item.recoveryState !== "claim_approved") return null;
+      return findApprovedClaimForItem(item.id);
+    },
+    [findApprovedClaimForItem],
+  );
 
-  function claimableForHandover(item) {
-    if (!item || item.recoveryState !== "claim_approved") return null;
-    return findApprovedClaimForItem(item.id);
-  }
+  const atSecurityCount = useMemo(
+    () => items.filter((i) => i.recoveryState === "at_security").length,
+    [items],
+  );
+  const readyCount = useMemo(
+    () => items.filter((item) => item.recoveryState === "claim_approved").length,
+    [items],
+  );
+  const handedOverCount = useMemo(
+    () => items.filter((i) => i.recoveryState === "handed_over").length,
+    [items],
+  );
+  const pendingClaimCount = useMemo(
+    () => claims.filter((c) => c.rawStatus === "pending").length,
+    [claims],
+  );
 
-  const honeCardCount = items.filter((item) => item.recoveryState === "claim_approved").length;
-  const atSecurityCount = items.filter((i) => i.recoveryState === "at_security").length;
-  const handedOverCount = items.filter((i) => i.recoveryState === "handed_over").length;
-  const pendingClaimCount = claims.filter((c) => c.rawStatus === "pending").length;
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list =
+      activeTable === "pending_claims"
+        ? claims
+            .filter((c) => c.rawStatus === "pending")
+            .map((c) => {
+              const matchedItem = items.find((i) => i.id === c.itemId) || {
+                id: c.itemId,
+                name: c.itemName,
+                location: c.itemLocation,
+                status: c.itemStatus || "Found",
+                category: c.itemCategory,
+                recoveryState: "at_security",
+                image_path: c.itemImagePath,
+                date: c.date,
+              };
+              return { item: matchedItem, claim: c };
+            })
+        : items
+            .filter((item) => {
+              if (activeTable === "at_security") return item.recoveryState === "at_security";
+              if (activeTable === "claim_approved") return item.recoveryState === "claim_approved";
+              if (activeTable === "handed_over") return item.recoveryState === "handed_over";
+              return true;
+            })
+            .map((item) => ({
+              item,
+              claim: findActiveClaimForItem(item.id),
+            }));
+
+    const searched = list.filter(({ item, claim }) => {
+      if (categoryFilter !== "All" && item.category !== categoryFilter) return false;
+      if (!q) return true;
+      return (
+        item.name?.toLowerCase().includes(q) ||
+        item.location?.toLowerCase().includes(q) ||
+        item.tag?.toLowerCase().includes(q) ||
+        item.zone?.toLowerCase().includes(q) ||
+        claim?.claimantName?.toLowerCase().includes(q)
+      );
+    });
+
+    const sorted = [...searched];
+    sorted.sort((a, b) => {
+      if (sortBy === "name") {
+        return String(a.item.name || "").localeCompare(String(b.item.name || ""));
+      }
+      if (sortBy === "zone") {
+        return String(a.item.zone || a.item.location || "").localeCompare(
+          String(b.item.zone || b.item.location || ""),
+        );
+      }
+      const dateA = new Date(a.item.created_at || a.claim?.createdAt || 0).getTime();
+      const dateB = new Date(b.item.created_at || b.claim?.createdAt || 0).getTime();
+      return sortBy === "oldest" ? dateA - dateB : dateB - dateA;
+    });
+
+    return sorted;
+  }, [activeTable, claims, items, searchQuery, categoryFilter, sortBy, findActiveClaimForItem]);
 
   if (authLoading) {
     return (
-      <div className="w-full max-w-5xl mx-auto px-4 md:px-6 py-6 pb-24 flex flex-col items-center justify-center">
-        <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-        <p className="mt-5 text-body-md text-on-surface-variant">Loading security console…</p>
+      <div className="w-full max-w-6xl mx-auto px-4 md:px-6 py-8 flex flex-col gap-4">
+        <Skeleton className="h-12 w-64" />
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+          {[1, 2, 3, 4].map((k) => (
+            <Skeleton key={k} className="h-24 rounded-[14px]" />
+          ))}
+        </div>
       </div>
     );
   }
 
   if (!isAuthorized) {
     return (
-      <div className="w-full max-w-5xl mx-auto px-4 md:px-6 py-6 pb-24">
-        <div className="bg-surface-container-lowest border border-outline-variant/20 rounded-xl p-6 flex flex-col items-center justify-center text-center gap-3">
-          <span className="material-symbols-outlined text-error text-3xl">cancel</span>
-          <h1 className="text-display-lg text-on-surface">Access restricted</h1>
-          <p className="text-body-lg text-on-surface-variant">
-            The Security Desk is only available to authorized Security Desk and Admin users.
-          </p>
-          <button
-            onClick={() => navigate("/dashboard")}
-            className="px-4 py-2 bg-primary text-on-primary rounded-lg font-medium hover:bg-primary-container transition-colors"
-          >
-            Return to dashboard
-          </button>
-        </div>
+      <div className="w-full max-w-4xl mx-auto px-4 md:px-6 py-8 pb-24">
+        <EmptyState
+          icon="lock"
+          title="Access restricted"
+          description="The Security Desk is only available to authorized Security Staff and Admin accounts."
+          action={
+            <Button variant="primary" onClick={() => navigate("/dashboard")}>
+              Return to dashboard
+            </Button>
+          }
+        />
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="w-full max-w-5xl mx-auto px-4 md:px-6 py-6 pb-24">
-        <div className="bg-error-container/20 border border-error/30 rounded-xl p-6 text-center">
-          <p className="text-error text-body-md font-medium">{error}</p>
-          <button
-            onClick={loadData}
-            className="mt-4 px-4 py-2 bg-primary text-on-primary rounded-lg font-medium hover:bg-primary-container transition-colors"
-          >
-            Try again
-          </button>
-        </div>
+      <div className="w-full max-w-4xl mx-auto px-4 md:px-6 py-8 pb-24">
+        <ErrorState
+          title="Unable to load recovery console"
+          message={error}
+          onRetry={loadData}
+        />
       </div>
     );
   }
 
+  const activeSelectedItem = selectedItem
+    ? items.find((i) => i.id === selectedItem.id) || selectedItem
+    : null;
+  const activeClaim = activeSelectedItem
+    ? selectedClaimOverride && selectedClaimOverride.itemId === activeSelectedItem.id
+      ? claims.find((c) => c.id === selectedClaimOverride.id) || selectedClaimOverride
+      : findActiveClaimForItem(activeSelectedItem.id)
+    : null;
+
+  const tabs = [
+    { id: "at_security", label: "Held Items", count: atSecurityCount, icon: "shield" },
+    { id: "pending_claims", label: "Pending Claims", count: pendingClaimCount, icon: "pending_actions" },
+    { id: "claim_approved", label: "Ready for Handover", count: readyCount, icon: "handshake" },
+    { id: "handed_over", label: "Handed Over", count: handedOverCount, icon: "check_circle" },
+  ];
+
   return (
-    <div className="w-full max-w-7xl mx-auto px-4 md:px-6 py-6 pb-24">
-      <div className="flex flex-col gap-4 mb-6">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-secondary-container text-on-secondary-container flex items-center justify-center">
-            <span className="material-symbols-outlined text-[20px]">security</span>
-          </div>
-          <div>
-            <h1 className="text-display-lg text-on-surface">Security Desk</h1>
-            <p className="text-body-md text-on-surface-variant">
-              Review found items, verify ownership claims, and complete handovers.
-            </p>
-          </div>
+    <div className="w-full max-w-7xl mx-auto px-4 md:px-6 py-6 pb-24 flex flex-col gap-6">
+      {/* Staff Console Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-[#2A3656] pb-5">
+        <div>
+          <p className="text-[12px] font-semibold uppercase tracking-widest text-[#3FD8E8] mb-1">
+            Staff Verification &amp; Handover Console
+          </p>
+          <h1 className="font-heading text-[28px] sm:text-[32px] font-bold text-[#EAF0FB] leading-tight">
+            Security Desk
+          </h1>
+          <p className="text-[15px] text-[#9AA8C3] mt-1">
+            Verify ownership evidence side by side, issue decisions, and confirm physical handovers.
+          </p>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          <Card icon="folding_chair" title="Found at Security" value={atSecurityCount} color="primary" onClick={() => setActiveTable("at_security")} />
-          <Card icon="handshake" title="Ready for Handover" value={honeCardCount} color="tertiary" onClick={() => setActiveTable("claim_approved")} />
-          <Card icon="check_circle" title="Handed Over" value={handedOverCount} color="secondary" onClick={() => setActiveTable("handed_over")} />
-          <Card icon="pending_actions" title="Pending Claims" value={pendingClaimCount} color="error" onClick={() => setActiveTable("pending_claims")} />
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={loadData}
+          icon={<span className="material-symbols-outlined text-[18px]">refresh</span>}
+        >
+          Refresh Queue
+        </Button>
+      </div>
+
+      {/* KPI Metrics */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <MetricTile
+          icon="shield"
+          label="Held by Security"
+          value={atSecurityCount}
+          tone="cyan"
+          onClick={() => setActiveTable("at_security")}
+        />
+        <MetricTile
+          icon="pending_actions"
+          label="Pending Claims"
+          value={pendingClaimCount}
+          tone="warning"
+          onClick={() => setActiveTable("pending_claims")}
+        />
+        <MetricTile
+          icon="handshake"
+          label="Ready for Handover"
+          value={readyCount}
+          tone="success"
+          onClick={() => setActiveTable("claim_approved")}
+        />
+        <MetricTile
+          icon="home_pin"
+          label="Handed Over"
+          value={handedOverCount}
+          tone="blue"
+          onClick={() => setActiveTable("handed_over")}
+        />
+      </div>
+
+      {/* Tabs + Search + Sort + Category Filter */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {tabs.map((tab) => {
+            const active = activeTable === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTable(tab.id)}
+                className={`min-h-[44px] px-4 py-2 rounded-[10px] text-[14px] font-semibold inline-flex items-center gap-2 border transition-colors cursor-pointer ${
+                  active
+                    ? "bg-[#2563EB] text-white border-[#5B93FF]"
+                    : "bg-[#121A2E] text-[#9AA8C3] border-[#2A3656] hover:text-[#EAF0FB] hover:bg-[#1A2440]"
+                }`}
+              >
+                <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                  {tab.icon}
+                </span>
+                <span>{tab.label}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[12px] font-mono tabular-nums ${
+                    active ? "bg-white/20 text-white" : "bg-[#0A1020] text-[#EAF0FB]"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+          <div className="sm:col-span-6">
+            <SearchBar
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder="Search item, claimant, tag, zone, or location…"
+            />
+          </div>
+          <div className="sm:col-span-3">
+            <select
+              aria-label="Filter by category"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+              className={fieldControlClassName(false)}
+            >
+              <option value="All">All Categories</option>
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="sm:col-span-3">
+            <select
+              aria-label="Sort queue"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className={fieldControlClassName(false)}
+            >
+              <option value="newest">Sort: Newest first</option>
+              <option value="oldest">Sort: Oldest first</option>
+              <option value="name">Sort: Item name (A–Z)</option>
+              <option value="zone">Sort: Campus zone</option>
+            </select>
+          </div>
         </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-5">
-        <div className="flex flex-wrap items-center gap-2">
-          {[
-            { id: "at_security", label: "Awaiting Security" },
-            { id: "claim_approved", label: "Ready for Handover" },
-            { id: "pending_claims", label: "Pending Claims" },
-            { id: "handed_over", label: "Handed Over" },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTable(tab.id)}
-              className={`px-4 py-2 rounded-lg font-label-sm flex items-center gap-2 transition-colors ${
-                activeTable === tab.id
-                  ? "bg-secondary-container text-on-secondary-container font-medium"
-                  : "bg-surface-container-low text-on-surface-variant hover:bg-surface-container-high"
-              }`}
-            >
-              <span className="material-symbols-outlined text-[16px]">
-                {tab.id === "at_security" ? "folding_chair" : tab.id === "claim_approved" ? "handshake" : tab.id === "pending_claims" ? "pending_actions" : "check_circle"}
-              </span>
-              {tab.label}
-            </button>
+      {/* Queue List (Mobile Cards + Desktop Table) */}
+      {loading ? (
+        <div className="flex flex-col gap-3">
+          {[1, 2, 3].map((k) => (
+            <Skeleton key={k} className="h-20 rounded-[14px]" />
           ))}
         </div>
-
-        <div className="relative min-w-[240px]">
-          <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-outline text-[18px]">
-            search
-          </span>
-          <input
-            type="text"
-            placeholder="Search item, location, tag..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-2 border border-outline-variant/30 rounded-lg bg-surface-container-lowest text-on-surface text-body-sm focus:border-primary focus:outline-none"
-          />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2">
-          {loading ? (
-            <div className="py-12 flex flex-col items-center justify-center gap-3">
-              <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
-              <p className="text-body-md text-on-surface-variant">Loading recovery console…</p>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              {activeTable === "pending_claims" ? (
-                claims
-                  .filter((c) => c.rawStatus === "pending")
-                  .filter((c) => {
-                    if (!searchQuery.trim()) return true;
-                    const q = searchQuery.toLowerCase();
-                    return (
-                      c.itemName.toLowerCase().includes(q) ||
-                      c.claimantName.toLowerCase().includes(q) ||
-                      c.itemLocation.toLowerCase().includes(q)
-                    );
-                  })
-                  .map((c) => {
-                    const itemMatch = items.find((i) => i.id === c.itemId) || {
-                      id: c.itemId,
-                      name: c.itemName,
-                      location: c.itemLocation,
-                      status: c.itemStatus || "Found",
-                      category: c.itemCategory,
-                      recoveryState: "at_security",
-                      image_path: c.itemImagePath,
-                    };
-                    return (
-                      <ItemCard
-                        key={c.id}
-                        item={itemMatch}
-                        claim={c}
-                        handoverClaim={null}
-                        isSelected={selectedItemId === itemMatch.id}
-                        onSelect={() => {
-                          setSelectedItemId(itemMatch.id);
-                          setSelectedItem(itemMatch);
-                          setActionError("");
-                          setActionSuccess("");
-                        }}
-                      />
-                    );
-                  })
-              ) : (
-                items
-                  .filter((item) => {
-                    if (activeTable === "at_security" && item.recoveryState !== "at_security") return false;
-                    if (activeTable === "claim_approved" && item.recoveryState !== "claim_approved") return false;
-                    if (activeTable === "handed_over" && item.recoveryState !== "handed_over") return false;
-                    if (searchQuery.trim()) {
-                      const q = searchQuery.toLowerCase();
-                      const matchName = item.name?.toLowerCase().includes(q);
-                      const matchLoc = item.location?.toLowerCase().includes(q);
-                      const matchTag = item.tag?.toLowerCase().includes(q);
-                      return matchName || matchLoc || matchTag;
-                    }
-                    return true;
-                  })
-                  .map((item) => (
-                    <ItemCard
-                      key={item.id}
-                      item={item}
-                      claim={findActiveClaimForItem(item.id)}
-                      handoverClaim={claimableForHandover(item)}
-                      isSelected={selectedItemId === item.id}
-                      onSelect={() => {
-                        setSelectedItemId(item.id);
+      ) : filteredRows.length === 0 ? (
+        <EmptyState
+          icon="done_all"
+          title="No matching records in this queue"
+          description="Try clearing your search filter or switching tabs above."
+        />
+      ) : (
+        <>
+          {/* Mobile & Tablet Card Stack */}
+          <div className="lg:hidden flex flex-col gap-3">
+            {filteredRows.map(({ item, claim }) => (
+              <ItemCard
+                key={`${item.id}-${claim?.id || "none"}`}
+                item={item}
+                selected={activeSelectedItem?.id === item.id}
+                actions={
+                  <div className="flex items-center gap-2">
+                    {claim && <StatusBadge status={claim.rawStatus || claim.status} label={claim.status} />}
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
                         setSelectedItem(item);
-                        setActionError("");
-                        setActionSuccess("");
+                        setSelectedClaimOverride(claim || null);
                       }}
-                    />
-                  ))
-              )}
+                    >
+                      Inspect
+                    </Button>
+                  </div>
+                }
+              />
+            ))}
+          </div>
 
-              {activeTable === "pending_claims" && claims.filter((c) => c.rawStatus === "pending").length === 0 && (
-                <div className="py-12 flex flex-col items-center justify-center text-center bg-surface-container-lowest border border-outline-variant/20 rounded-xl p-6">
-                  <span className="material-symbols-outlined text-outline text-3xl">done_all</span>
-                  <p className="text-body-md text-on-surface font-medium mt-2">No pending claims awaiting review</p>
-                </div>
-              )}
+          {/* Desktop Sortable Table */}
+          <div className="hidden lg:block rounded-[14px] bg-[#121A2E] border border-[#2A3656] overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#2A3656] bg-[#0A1020]/75">
+                    <th className="px-4 py-3.5 text-[12px] font-semibold text-[#9AA8C3] uppercase tracking-wider">
+                      Item
+                    </th>
+                    <th className="px-4 py-3.5 text-[12px] font-semibold text-[#9AA8C3] uppercase tracking-wider">
+                      Category &amp; Zone
+                    </th>
+                    <th className="px-4 py-3.5 text-[12px] font-semibold text-[#9AA8C3] uppercase tracking-wider">
+                      Custody Stage
+                    </th>
+                    <th className="px-4 py-3.5 text-[12px] font-semibold text-[#9AA8C3] uppercase tracking-wider">
+                      Claim / Claimant
+                    </th>
+                    <th className="px-4 py-3.5 text-[12px] font-semibold text-[#9AA8C3] uppercase tracking-wider">
+                      Date
+                    </th>
+                    <th className="px-4 py-3.5 text-[12px] font-semibold text-[#9AA8C3] uppercase tracking-wider text-right">
+                      Action
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#2A3656]/70">
+                  {filteredRows.map(({ item, claim }) => {
+                    const isSelected = activeSelectedItem?.id === item.id;
+                    return (
+                      <tr
+                        key={`${item.id}-${claim?.id || "none"}`}
+                        className={`transition-colors ${
+                          isSelected ? "bg-[#1A2440]" : "hover:bg-[#1A2440]/50"
+                        }`}
+                      >
+                        <td className="px-4 py-3.5">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-11 h-11 rounded-[8px] bg-[#0A1020] border border-[#2A3656] overflow-hidden flex-shrink-0">
+                              <ItemImage
+                                imagePath={item.image_path}
+                                alt={item.name}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-heading text-[15px] font-semibold text-[#EAF0FB] truncate max-w-[240px]">
+                                {item.name}
+                              </p>
+                              <p className="text-[12px] font-mono text-[#9AA8C3] truncate max-w-[240px] tabular-nums">
+                                {item.tag || item.location}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <p className="text-[14px] text-[#EAF0FB]">{item.category || "Other"}</p>
+                          <p className="text-[12px] text-[#9AA8C3]">{item.zone || item.location}</p>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <StatusBadge
+                            status={item.recoveryState || item.status}
+                            label={RECOVERY_STAGE_LABELS[item.recoveryState] || item.status}
+                          />
+                        </td>
+                        <td className="px-4 py-3.5">
+                          {claim ? (
+                            <div className="flex flex-col items-start gap-1">
+                              <StatusBadge status={claim.rawStatus || claim.status} label={claim.status} />
+                              <span className="text-[13px] text-[#EAF0FB] truncate max-w-[180px]">
+                                {claim.claimantName}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-[13px] text-[#7D8CA8]">No active claim</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5 text-[13px] text-[#9AA8C3] tabular-nums whitespace-nowrap">
+                          {item.date || "—"}
+                        </td>
+                        <td className="px-4 py-3.5 text-right">
+                          <Button
+                            variant={isSelected ? "cyan" : "secondary"}
+                            size="sm"
+                            onClick={() => {
+                              setSelectedItem(item);
+                              setSelectedClaimOverride(claim || null);
+                            }}
+                          >
+                            Review &amp; Act
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          )}
-        </div>
+          </div>
+        </>
+      )}
 
-        <aside className="lg:col-span-1">
-          {selectedItem ? (
-            <DetailPanel
-              item={selectedItem}
-              claim={findActiveClaimForItem(selectedItem.id)}
-              handoverClaim={claimableForHandover(selectedItem)}
-              onClose={() => clearHighlights()}
-              reviewerUserId={user?.id}
-              onClaimActioned={() => {
-                refreshItems();
-                loadData();
-              }}
-              submitHandoverAction={async () => {
-                const approvedClaim = findApprovedClaimForItem(selectedItem.id);
-                if (!approvedClaim) {
-                  throw new Error("Handover requires an approved claim for this item.");
-                }
-                if (!approvedClaim.claimantId) {
-                  throw new Error("Approved claim is missing claimant information.");
-                }
-                try {
-                  await completeHandover({
-                    itemId: selectedItem.id,
-                    claimId: approvedClaim.id,
-                    receiverId: approvedClaim.claimantId,
-                  });
-                  setActionSuccess("Handover complete. Item resolved and handed over.");
-                  refreshItems();
-                  loadData();
-                  setTimeout(() => {
-                    setActionSuccess("");
-                  }, 1600);
-                } catch (err) {
-                  setActionError(err.message || "Handover failed.");
-                  throw err;
-                }
-              }}
-            />
-          ) : (
-            <div className="bg-surface-container-lowest border border-outline-variant/20 rounded-xl p-6 flex flex-col items-center justify-center gap-3 h-full min-h-[220px]">
-              <span className="material-symbols-outlined text-outline text-4xl">search</span>
-              <p className="text-body-md text-on-surface font-medium">Item detail</p>
-              <p className="text-body-sm text-on-surface-variant text-center">Select an item to inspect its report, claim status, and handover options.</p>
+      {/* Side-by-Side Comparison Review Drawer */}
+      <Drawer
+        open={Boolean(activeSelectedItem)}
+        onClose={() => {
+          setSelectedItem(null);
+          setSelectedClaimOverride(null);
+        }}
+        side="right"
+        title="Security Verification Drawer"
+        widthClass="w-full sm:w-[580px] lg:w-[700px] max-w-[96vw]"
+        headerExtra={
+          <div className="px-5 py-4 flex items-center justify-between border-b border-[#2A3656] flex-shrink-0">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-widest text-[#3FD8E8]">
+                Side-by-Side Verification
+              </p>
+              <h2 className="font-heading text-[18px] font-semibold text-[#EAF0FB] truncate">
+                {activeSelectedItem?.name || "Inspect Item"}
+              </h2>
             </div>
-          )}
-        </aside>
-      </div>
-
-      {actionError && (
-        <div className="mt-4 p-3 bg-error-container/20 border border-error/30 rounded-lg text-error text-body-sm">{actionError}</div>
-      )}
-      {actionSuccess && (
-        <div className="mt-4 p-3 bg-tertiary-container/20 border border-tertiary/30 rounded-lg text-tertiary text-body-sm">{actionSuccess}</div>
-      )}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedItem(null);
+                setSelectedClaimOverride(null);
+              }}
+              aria-label="Close Security Verification Drawer"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-[8px] text-[#9AA8C3] hover:bg-[#1A2440] hover:text-[#EAF0FB] transition-colors cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                close
+              </span>
+            </button>
+          </div>
+        }
+      >
+        {activeSelectedItem && (
+          <SecurityReviewDrawerBody
+            key={`${activeSelectedItem.id}-${activeClaim?.id || "none"}`}
+            item={activeSelectedItem}
+            claim={activeClaim}
+            handoverClaim={claimableForHandover(activeSelectedItem)}
+            reviewerUserId={user?.id}
+            onActionSuccess={(title, description) => {
+              addToast({ title, description, variant: "success" });
+              refreshItems();
+              loadData();
+            }}
+            onSubmitHandover={async (approvedClaim) => {
+              await completeHandover({
+                itemId: activeSelectedItem.id,
+                claimId: approvedClaim.id,
+                receiverId: approvedClaim.claimantId,
+              });
+            }}
+          />
+        )}
+      </Drawer>
     </div>
   );
 }
 
-function DetailPanel({ item, claim, handoverClaim, onClose, submitHandoverAction, reviewerUserId, onClaimActioned }) {
-  const [loading, setLoading] = useState(false);
+function SecurityReviewDrawerBody({
+  item,
+  claim,
+  handoverClaim,
+  reviewerUserId,
+  onActionSuccess,
+  onSubmitHandover,
+}) {
+  const [confirmKind, setConfirmKind] = useState(null); // "approve" | "reject" | "handover" | null
+  const [rejectionReason, setRejectionReason] = useState("");
+  const [rejectionReasonError, setRejectionReasonError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
 
-  // Inline approve / reject state (pending claims only)
-  const [showRejectInput, setShowRejectInput] = useState(false);
-  const [rejectionReason, setRejectionReason] = useState("");
-  const [claimActionLoading, setClaimActionLoading] = useState(false);
+  const activeClaimForHandover =
+    handoverClaim || (claim?.rawStatus === "approved" ? claim : null);
+  const canReviewClaim =
+    claim && (claim.rawStatus === "pending" || claim.rawStatus === "under_review");
+  const canCompleteHandover =
+    Boolean(activeClaimForHandover?.claimantId) && item.recoveryState !== "handed_over";
 
-  async function handleCompleteHandover() {
-    setLoading(true);
+  const handleConfirmAction = async () => {
+    if (submitting || !confirmKind) return;
+    setSubmitting(true);
     setActionError("");
-    setActionSuccess("");
-    try {
-      await submitHandoverAction();
-    } catch (err) {
-      setActionError(err.message || "Handover failed.");
-    } finally {
-      setLoading(false);
-    }
-  }
+    setRejectionReasonError("");
 
-  async function handleInlineApprove() {
-    if (!claim || claimActionLoading) return;
-    setClaimActionLoading(true);
-    setActionError("");
-    setActionSuccess("");
     try {
-      await approveClaim({
-        claimId: claim.id,
-        itemId: claim.itemId,
-        reviewerId: reviewerUserId,
-      });
-      setActionSuccess("Claim approved. Item is ready for handover.");
-      onClaimActioned?.();
+      if (confirmKind === "approve") {
+        await approveClaim({
+          claimId: claim.id,
+          itemId: claim.itemId,
+          reviewerId: reviewerUserId,
+        });
+        setActionSuccess("Claim approved. Item is now ready for physical handover.");
+        onActionSuccess(
+          "Claim approved",
+          `${item.name} approved for ${claim.claimantName || "claimant"}.`,
+        );
+      } else if (confirmKind === "reject") {
+        await rejectClaim({
+          claimId: claim.id,
+          reviewerId: reviewerUserId,
+          rejectionReason: rejectionReason.trim(),
+        });
+        setActionSuccess(
+          rejectionReason.trim()
+            ? "Claim rejected with feedback sent to claimant."
+            : "Claim rejected.",
+        );
+        setRejectionReason("");
+        onActionSuccess(
+          "Claim rejected",
+          `Decision recorded for ${item.name}.`,
+        );
+      } else if (confirmKind === "handover") {
+        await onSubmitHandover(activeClaimForHandover);
+        setActionSuccess("Handover complete. Item marked resolved and handed over.");
+        onActionSuccess(
+          "Handover completed",
+          `${item.name} handed over to ${activeClaimForHandover.claimantName || "claimant"}.`,
+        );
+      }
+      setConfirmKind(null);
     } catch (err) {
-      setActionError(err.message || "Failed to approve claim.");
+      const fieldErrs = getFieldErrors(err);
+      if (fieldErrs.rejectionReason) setRejectionReasonError(fieldErrs.rejectionReason);
+      setActionError(formatApiErrorMessage(err, "Action failed. Please try again."));
     } finally {
-      setClaimActionLoading(false);
+      setSubmitting(false);
     }
-  }
+  };
 
-  async function handleInlineReject() {
-    if (!claim || claimActionLoading) return;
-    if (!showRejectInput) {
-      setShowRejectInput(true);
-      return;
-    }
-    setClaimActionLoading(true);
-    setActionError("");
-    setActionSuccess("");
-    try {
-      await rejectClaim({
-        claimId: claim.id,
-        reviewerId: reviewerUserId,
-        rejectionReason: rejectionReason.trim(),
-      });
-      setActionSuccess(
-        rejectionReason.trim()
-          ? "Claim rejected with feedback sent to claimant."
-          : "Claim rejected. No feedback was provided."
-      );
-      setShowRejectInput(false);
-      setRejectionReason("");
-      onClaimActioned?.();
-    } catch (err) {
-      setActionError(err.message || "Failed to reject claim.");
-    } finally {
-      setClaimActionLoading(false);
-    }
-  }
+  const confirmTitle =
+    confirmKind === "approve"
+      ? "Confirm Claim Approval"
+      : confirmKind === "reject"
+      ? "Confirm Claim Rejection"
+      : "Confirm Physical Handover";
 
-  const canComplete = claim?.rawStatus === "approved";
+  const claimantDisplay =
+    activeClaimForHandover?.claimantName || claim?.claimantName || "Claimant";
 
   return (
-    <div className="bg-surface-container-lowest border border-outline-variant/20 rounded-xl p-5 flex flex-col gap-4">
-      <div className="flex items-start justify-between gap-3 border-b border-outline-variant/20 pb-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-code-sm text-outline">{item.tag || "—"}</span>
-            {item.zone && <span className="text-[11px] text-outline/70 bg-surface-container px-2 py-0.5 rounded">{item.zone}</span>}
-            {item.latitude != null && item.longitude != null && <span className="text-[11px] text-outline/70 font-mono">{item.latitude.toFixed(5)}, {item.longitude.toFixed(5)}</span>}
-          </div>
-          <h2 className="text-headline-sm text-on-surface mt-2 truncate">{item.name}</h2>
-          <p className="text-body-sm text-on-surface-variant mt-0.5 truncate">{item.location}</p>
-        </div>
-        <button onClick={onClose} className="text-on-surface-variant hover:text-on-surface p-1 rounded-full hover:bg-surface-container transition-colors">
-          <span className="material-symbols-outlined text-[20px]">close</span>
-        </button>
-      </div>
-
-      {item.image_path && (
-        <div className="relative w-full max-w-[160px] mx-auto">
-          <div className="w-full aspect-square rounded-xl bg-surface-container overflow-hidden flex items-center justify-center">
-            <ItemImage imagePath={item.image_path} alt={item.name} className="w-full h-full object-cover" />
-          </div>
-          {item.recoveryState === "claim_approved" && (
-            <div className="absolute top-2 right-2 flex flex-col items-center gap-0.5 bg-secondary text-on-secondary rounded-full px-2 py-0.5 text-[10px] font-medium shadow-sm">
-              <span className="material-symbols-outlined text-[10px]">check_circle</span>
-              Ready
-            </div>
-          )}
+    <div className="p-5 flex flex-col gap-5 pb-12">
+      {actionError && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-[10px] bg-[#3D1620]/70 border border-[#E5484D]/50 text-[#FECACA] text-[14px]"
+        >
+          {actionError}
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3 text-body-sm">
-        <div><p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Report Type</p><p className="font-medium text-on-surface capitalize">{item.status.toLowerCase()}</p></div>
-        <div><p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Category</p><p className="font-medium text-on-surface capitalize">{item.category}</p></div>
-        <div><p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Reported Location</p><p className="font-medium text-on-surface truncate">{item.location}</p></div>
-        <div><p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Campus Zone</p><p className="font-medium text-on-surface">{item.zone || "—"}</p></div>
-        {item.latitude != null && item.longitude != null && <div className="col-span-2"><p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Exact GPS</p><p className="font-mono text-on-surface text-[12px]">{item.latitude.toFixed(5)}, {item.longitude.toFixed(5)}</p></div>}
-        <div className="col-span-2"><p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Report Date</p><p className="font-mono text-on-surface">{item.date || "—"}</p></div>
-      </div>
+      {actionSuccess && (
+        <div
+          role="status"
+          className="p-3.5 rounded-[10px] bg-[#2FBF8A]/15 border border-[#2FBF8A]/45 text-[#2FBF8A] text-[14px]"
+        >
+          {actionSuccess}
+        </div>
+      )}
 
-      <div className="bg-surface-container border border-outline-variant/20 rounded-lg p-4">
-        <p className="text-[11px] text-on-surface-variant uppercase tracking-wide mb-1">Current State</p>
-        <span className="px-2.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label-sm">
-          {item.status} · {RECOVERY_STAGE_LABELS[item.recoveryState] || "No stage"}
-        </span>
-      </div>
-
-      {claim && (
-        <div className="border-t border-outline-variant/20 pt-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-label-lg text-on-surface font-medium">Ownership Claim</p>
-            <span className="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant text-[11px] font-medium">{claim.status}</span>
+      {/* Side-by-Side Comparison Grid: Item Record vs Claim Evidence */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Left: Item Record */}
+        <section className="rounded-[12px] bg-[#0A1020] border border-[#2A3656] p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 border-b border-[#2A3656] pb-2.5">
+            <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#9AA8C3]">
+              Held Item Record
+            </h3>
+            <StatusBadge
+              status={item.recoveryState || item.status}
+              label={RECOVERY_STAGE_LABELS[item.recoveryState] || item.status}
+            />
           </div>
 
-          <div className="bg-surface-container rounded-lg p-3 space-y-2 text-body-sm">
-            <div className="flex justify-between"><span className="text-on-surface-variant">Claimant</span><span className="text-on-surface font-medium">{claim.claimantName}</span></div>
-            {claim.claimantEmail && <div className="flex justify-between"><span className="text-on-surface-variant">Email</span><span className="text-on-surface truncate">{claim.claimantEmail}</span></div>}
-            {claim.claimantPhone && <div className="flex justify-between"><span className="text-on-surface-variant">Phone</span><span className="text-on-surface">{claim.claimantPhone}</span></div>}
-            {claim.reviewedBy && <div className="flex justify-between border-t border-outline-variant/10 pt-2"><span className="text-on-surface-variant">Reviewed</span><span className="text-on-surface">{claim.reviewedAt ? new Date(claim.reviewedAt).toLocaleString() : "—"}</span></div>}
+          {item.image_path && (
+            <div className="w-full h-40 rounded-[10px] overflow-hidden bg-[#121A2E] border border-[#2A3656]">
+              <ItemImage
+                imagePath={item.image_path}
+                alt={item.name}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
+
+          <div className="space-y-2 text-[13px]">
+            <div>
+              <p className="text-[#9AA8C3] text-[11px] uppercase">Item Name</p>
+              <p className="text-[#EAF0FB] font-semibold text-[15px]">{item.name}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <p className="text-[#9AA8C3] text-[11px] uppercase">Category</p>
+                <p className="text-[#EAF0FB]">{item.category || "Other"}</p>
+              </div>
+              <div>
+                <p className="text-[#9AA8C3] text-[11px] uppercase">Report Tag</p>
+                <p className="font-mono text-[#EAF0FB] tabular-nums">{item.tag || "—"}</p>
+              </div>
+            </div>
+            <div>
+              <p className="text-[#9AA8C3] text-[11px] uppercase">Location &amp; Zone</p>
+              <p className="text-[#EAF0FB]">
+                {item.location}
+                {item.zone ? ` · ${item.zone}` : ""}
+              </p>
+            </div>
+            {item.description && (
+              <div>
+                <p className="text-[#9AA8C3] text-[11px] uppercase">Report Description</p>
+                <p className="text-[#9AA8C3] whitespace-pre-line">{item.description}</p>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Right: Claim Evidence & Claimant Profile */}
+        <section className="rounded-[12px] bg-[#0A1020] border border-[#2A3656] p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between gap-2 border-b border-[#2A3656] pb-2.5">
+            <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[#9AA8C3]">
+              Claimant &amp; Evidence
+            </h3>
+            {claim && (
+              <StatusBadge status={claim.rawStatus || claim.status} label={claim.status} />
+            )}
           </div>
 
-          <div className="flex flex-col gap-2">
-            <p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Ownership Evidence</p>
-            <div className="bg-surface-container p-3 rounded-lg text-body-sm italic text-on-surface">&ldquo;{claim.notes || "—"}&rdquo;</div>
-            {claim.distinguishingFeatures && (
-              <div>
-                <p className="text-[11px] text-on-surface-variant uppercase tracking-wide mb-1">Distinguishing Features</p>
-                <div className="bg-surface-container p-2.5 rounded text-body-sm text-on-surface">{claim.distinguishingFeatures}</div>
+          {claim ? (
+            <div className="flex flex-col gap-3 text-[13px]">
+              <div className="rounded-[8px] bg-[#121A2E] border border-[#2A3656] p-3 space-y-1">
+                <p className="font-semibold text-[#EAF0FB] text-[14px]">{claim.claimantName}</p>
+                {claim.claimantEmail && <p className="text-[#9AA8C3]">{claim.claimantEmail}</p>}
+                {claim.claimantPhone && <p className="text-[#9AA8C3]">Phone: {claim.claimantPhone}</p>}
+                {claim.claimantDept && <p className="text-[#9AA8C3]">Dept: {claim.claimantDept}</p>}
               </div>
-            )}
-            {claim.knownContents && (
+
               <div>
-                <p className="text-[11px] text-on-surface-variant uppercase tracking-wide mb-1">Known Contents</p>
-                <div className="bg-surface-container p-2.5 rounded text-body-sm text-on-surface">{claim.knownContents}</div>
+                <p className="text-[#9AA8C3] text-[11px] uppercase mb-1">Primary Proof</p>
+                <p className="p-2.5 rounded-[8px] bg-[#121A2E] border border-[#2A3656] text-[#EAF0FB] italic">
+                  &ldquo;{claim.notes || "—"}&rdquo;
+                </p>
               </div>
-            )}
-            {claim.contextDetails && (
-              <div>
-                <p className="text-[11px] text-on-surface-variant uppercase tracking-wide mb-1">Context / Last Seen</p>
-                <div className="bg-surface-container p-2.5 rounded text-body-sm text-on-surface">{claim.contextDetails}</div>
-              </div>
-            )}
-            {claim.rawStatus === "pending" && (
-            <div className="flex flex-col gap-2">
-              {showRejectInput && (
-                <div className="p-3 bg-error-container/10 border border-error/20 rounded-lg flex flex-col gap-2">
-                  <label className="text-label-md text-error font-medium">
-                    Rejection Reason / Guidance for Claimant (optional):
-                  </label>
-                  <textarea
-                    rows="2"
-                    value={rejectionReason}
-                    onChange={(e) => setRejectionReason(e.target.value)}
-                    maxLength={CLAIM_FEEDBACK_MAX_LENGTH}
-                    placeholder="Explain why the evidence was insufficient…"
-                    className="w-full p-2 border border-outline-variant rounded-md text-body-sm bg-surface-container-lowest text-on-surface focus:border-error focus:outline-none"
-                  />
+
+              {claim.distinguishingFeatures && (
+                <div>
+                  <p className="text-[#9AA8C3] text-[11px] uppercase mb-1">Distinguishing Features</p>
+                  <p className="p-2.5 rounded-[8px] bg-[#121A2E] border border-[#2A3656] text-[#EAF0FB]">
+                    {claim.distinguishingFeatures}
+                  </p>
                 </div>
               )}
-              <div className="flex gap-2">
-                <button
-                  onClick={handleInlineApprove}
-                  disabled={claimActionLoading || showRejectInput}
-                  className="flex-1 px-4 py-2 bg-tertiary text-on-tertiary rounded-lg font-medium hover:bg-tertiary-container disabled:opacity-50 transition-opacity flex items-center justify-center gap-2"
-                >
-                  {claimActionLoading && !showRejectInput
-                    ? <div className="w-4 h-4 border-2 border-on-tertiary border-t-transparent rounded-full animate-spin" />
-                    : <span className="material-symbols-outlined text-[18px]">check_circle</span>}
-                  Approve &amp; Prepare Handover
-                </button>
-                <button
-                  onClick={handleInlineReject}
-                  disabled={claimActionLoading}
-                  className="px-4 py-2 bg-error text-on-error rounded-lg font-medium hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2"
-                >
-                  {claimActionLoading && showRejectInput
-                    ? <div className="w-4 h-4 border-2 border-on-error border-t-transparent rounded-full animate-spin" />
-                    : <span className="material-symbols-outlined text-[18px]">cancel</span>}
-                  {showRejectInput ? "Confirm Rejection" : "Reject"}
-                </button>
-              </div>
-              {showRejectInput && (
-                <button
-                  onClick={() => { setShowRejectInput(false); setRejectionReason(""); }}
-                  disabled={claimActionLoading}
-                  className="text-body-sm text-on-surface-variant hover:text-on-surface text-center"
-                >
-                  Cancel rejection
-                </button>
+
+              {claim.knownContents && (
+                <div>
+                  <p className="text-[#9AA8C3] text-[11px] uppercase mb-1">Known Contents</p>
+                  <p className="p-2.5 rounded-[8px] bg-[#121A2E] border border-[#2A3656] text-[#EAF0FB]">
+                    {claim.knownContents}
+                  </p>
+                </div>
+              )}
+
+              {claim.contextDetails && (
+                <div>
+                  <p className="text-[#9AA8C3] text-[11px] uppercase mb-1">Context / Last Seen</p>
+                  <p className="p-2.5 rounded-[8px] bg-[#121A2E] border border-[#2A3656] text-[#EAF0FB]">
+                    {claim.contextDetails}
+                  </p>
+                </div>
               )}
             </div>
+          ) : (
+            <p className="text-[14px] text-[#9AA8C3] py-6 text-center">
+              No ownership claim has been filed for this item yet.
+            </p>
           )}
-          </div>
+        </section>
+      </div>
 
-          {claim.rawStatus === "approved" && (
-            <div className="border-t border-outline-variant/20 pt-3 space-y-2">
-              <p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Completion</p>
-              <button onClick={handleCompleteHandover} disabled={loading || !canComplete} className="w-full px-4 py-2 bg-secondary text-on-secondary rounded-lg font-medium hover:bg-secondary-container disabled:opacity-50 transition-opacity flex items-center justify-center gap-2">
-                {loading ? <div className="w-4 h-4 border-2 border-on-secondary border-t-transparent rounded-full animate-spin" /> : <span className="material-symbols-outlined text-[18px]">swap_horiz</span>}
+      {/* Claim Timeline Progress */}
+      {claim && (
+        <ClaimTimeline
+          rawStatus={claim.rawStatus}
+          recoveryState={item.recoveryState}
+          rejectionFeedback={claim.rejectionFeedback}
+          reviewedAt={claim.reviewedAt}
+        />
+      )}
+
+      {/* Always-visible Action Bar with Explicit Confirmation */}
+      {(canReviewClaim || canCompleteHandover) && (
+        <div className="rounded-[12px] bg-[#0A1020] border border-[#2A3656] p-4 flex flex-col gap-3">
+          <p className="text-[12px] font-semibold uppercase tracking-wider text-[#9AA8C3]">
+            Security Desk Actions
+          </p>
+
+          <div className="flex flex-wrap gap-2.5">
+            {canReviewClaim && (
+              <>
+                <Button
+                  variant="primary"
+                  disabled={submitting}
+                  onClick={() => {
+                    setActionError("");
+                    setConfirmKind("approve");
+                  }}
+                  icon={<span className="material-symbols-outlined text-[18px]">check_circle</span>}
+                >
+                  Approve Claim
+                </Button>
+                <Button
+                  variant="danger"
+                  disabled={submitting}
+                  onClick={() => {
+                    setActionError("");
+                    setConfirmKind("reject");
+                  }}
+                  icon={<span className="material-symbols-outlined text-[18px]">cancel</span>}
+                >
+                  Reject Claim
+                </Button>
+              </>
+            )}
+
+            {canCompleteHandover && (
+              <Button
+                variant="cyan"
+                disabled={submitting}
+                onClick={() => {
+                  setActionError("");
+                  setConfirmKind("handover");
+                }}
+                icon={<span className="material-symbols-outlined text-[18px]">handshake</span>}
+              >
                 Complete Handover
-              </button>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Confirmation Modal naming item and claimant */}
+      <Modal
+        open={Boolean(confirmKind)}
+        onClose={() => {
+          if (!submitting) setConfirmKind(null);
+        }}
+        title={confirmTitle}
+        subtitle={`Item: ${item.name} · Claimant: ${claimantDisplay}`}
+        footer={
+          <>
+            <Button
+              variant="secondary"
+              disabled={submitting}
+              onClick={() => setConfirmKind(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant={confirmKind === "reject" ? "danger" : "primary"}
+              loading={submitting}
+              onClick={handleConfirmAction}
+            >
+              {confirmKind === "approve"
+                ? "Confirm Approval"
+                : confirmKind === "reject"
+                ? "Confirm Rejection"
+                : "Confirm Handover"}
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          {actionError && (
+            <div
+              role="alert"
+              className="p-3 rounded-[10px] bg-[#3D1620]/70 border border-[#E5484D]/50 text-[#FECACA] text-[14px]"
+            >
+              {actionError}
             </div>
           )}
 
-          {claim.rawStatus === "under_review" && (
-            <div className="bg-primary-container/20 border border-primary/20 rounded-lg p-3 text-body-sm text-primary font-medium">Under review by Security Desk. Use <strong>All Claims</strong> for the full review path.</div>
+          <p className="text-[15px] text-[#EAF0FB]">
+            {confirmKind === "approve" && (
+              <>
+                Approve the ownership claim by <strong>{claimantDisplay}</strong> for{" "}
+                <strong>{item.name}</strong>? This marks the item as ready for handover.
+              </>
+            )}
+            {confirmKind === "reject" && (
+              <>
+                Reject the ownership claim by <strong>{claimantDisplay}</strong> for{" "}
+                <strong>{item.name}</strong>? Optionally explain why so the claimant understands.
+              </>
+            )}
+            {confirmKind === "handover" && (
+              <>
+                Confirm that <strong>{item.name}</strong> has been physically handed over to{" "}
+                <strong>{claimantDisplay}</strong>? This marks the report resolved and handed over.
+              </>
+            )}
+          </p>
+
+          {confirmKind === "reject" && (
+            <Field
+              id="drawer-rejection-reason"
+              label="Rejection Reason / Guidance (Optional)"
+              error={rejectionReasonError}
+            >
+              <textarea
+                id="drawer-rejection-reason"
+                rows="3"
+                value={rejectionReason}
+                onChange={(e) => {
+                  setRejectionReason(e.target.value);
+                  if (rejectionReasonError) setRejectionReasonError("");
+                }}
+                maxLength={CLAIM_FEEDBACK_MAX_LENGTH}
+                placeholder="Explain why evidence was insufficient…"
+                className={fieldControlClassName(Boolean(rejectionReasonError))}
+              />
+            </Field>
           )}
         </div>
-      )}
-
-      {!claim && item.recoveryState !== "handed_over" && (
-        <div className="border-t border-outline-variant/20 pt-4">
-          <p className="text-[11px] text-on-surface-variant uppercase tracking-wide mb-1">Ownership Claim</p>
-          <div className="bg-surface-container rounded-lg p-3"><p className="text-body-sm text-on-surface-variant">No pending or approved claim exists for this item.</p></div>
-        </div>
-      )}
-
-      {handoverClaim && (
-        <div className="border-t border-outline-variant/20 pt-4 space-y-3">
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-[16px] text-secondary">swap_horiz</span>
-            <p className="text-headline-sm text-on-surface">Complete Handover</p>
-          </div>
-
-          <p className="text-[11px] text-on-surface-variant uppercase tracking-wide">Receiver (Approved Claimant)</p>
-          <div className="bg-surface-container rounded-lg p-3 text-body-sm text-on-surface">
-            <span className="font-medium">{handoverClaim.claimantName || claim?.claimantName || "Approved Claimant"}</span>
-            {(handoverClaim.claimantEmail || claim?.claimantEmail) && (
-              <span className="text-on-surface-variant block text-xs mt-0.5 font-normal">
-                {handoverClaim.claimantEmail || claim?.claimantEmail}
-              </span>
-            )}
-          </div>
-
-          <button
-            className="w-full px-4 py-2 bg-secondary text-on-secondary rounded-lg font-medium hover:bg-secondary-container transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
-            disabled={loading}
-            onClick={handleCompleteHandover}
-          >
-            {loading ? (
-              <div className="w-4 h-4 border-2 border-on-secondary border-t-transparent rounded-full animate-spin" />
-            ) : (
-              <span className="material-symbols-outlined text-[18px]">swap_horiz</span>
-            )}
-            Hand over to approved claimant
-          </button>
-        </div>
-      )}
-
-      {actionError && <div className="p-3 bg-error-container/20 border border-error/30 rounded-lg text-error text-body-sm">{actionError}</div>}
-      {actionSuccess && <div className="p-3 bg-tertiary-container/20 border border-tertiary/30 rounded-lg text-tertiary text-body-sm">{actionSuccess}</div>}
+      </Modal>
     </div>
   );
 }

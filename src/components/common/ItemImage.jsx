@@ -1,42 +1,7 @@
-import { useState, useEffect } from "react";
-import { getSignedImageUrl } from "../../lib/itemService";
+import useSignedImage from "../../hooks/useSignedImage";
 
 export default function ItemImage({ image, imagePath, alt = "", className = "" }) {
-  const [signedUrl, setSignedUrl] = useState(() => image || null);
-  const [loading, setLoading] = useState(() => !image && !!imagePath);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    if (image) {
-      return;
-    }
-
-    if (imagePath) {
-      getSignedImageUrl(imagePath)
-        .then((url) => {
-          if (isMounted) {
-            if (url) {
-              setSignedUrl(url);
-            } else {
-              setError(true);
-            }
-            setLoading(false);
-          }
-        })
-        .catch(() => {
-          if (isMounted) {
-            setError(true);
-            setLoading(false);
-          }
-        });
-    }
-
-    return () => {
-      isMounted = false;
-    };
-  }, [image, imagePath]);
+  const { url, loading, error, onImageError } = useSignedImage(image, imagePath);
 
   if (loading) {
     return (
@@ -46,13 +11,13 @@ export default function ItemImage({ image, imagePath, alt = "", className = "" }
     );
   }
 
-  if (signedUrl && !error) {
+  if (url && !error) {
     return (
       <img
-        src={signedUrl}
+        src={url}
         alt={alt}
         className={className}
-        onError={() => setError(true)}
+        onError={onImageError}
       />
     );
   }

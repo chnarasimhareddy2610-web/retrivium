@@ -1,184 +1,271 @@
 @import "tailwindcss";
 
 @theme {
-  --color-error: #ba1a1a;
-  --color-primary-fixed-dim: #b7c4ff;
-  --color-on-primary: #ffffff;
-  --color-tertiary-fixed: #85f8c4;
-  --color-secondary-fixed: #dae2fd;
-  --color-outline-variant: #c4c5d7;
-  --color-surface-tint: #2151da;
-  --color-error-container: #ffdad6;
-  --color-on-tertiary-container: #76eab6;
-  --color-on-primary-fixed: #001551;
-  --color-tertiary-container: #006948;
-  --color-on-tertiary-fixed-variant: #005137;
-  --color-primary-container: #1d4ed8;
-  --color-on-background: #0b1c30;
-  --color-on-surface: #0b1c30;
-  --color-primary-fixed: #dce1ff;
-  --color-tertiary-fixed-dim: #68dba9;
-  --color-primary: #0037b0;
-  --color-secondary: #565e74;
-  --color-surface-container-high: #dce9ff;
-  --color-on-error-container: #93000a;
-  --color-inverse-on-surface: #eaf1ff;
-  --color-background: #f8f9ff;
-  --color-on-secondary-fixed-variant: #3f465c;
-  --color-surface-container-low: #eff4ff;
-  --color-tertiary: #004f35;
-  --color-on-surface-variant: #434655;
-  --color-on-secondary-fixed: #131b2e;
-  --color-surface-container-lowest: #ffffff;
-  --color-on-primary-fixed-variant: #0039b5;
-  --color-on-error: #ffffff;
-  --color-inverse-surface: #213145;
-  --color-on-secondary: #ffffff;
-  --color-outline: #747686;
-  --color-secondary-fixed-dim: #bec6e0;
-  --color-surface-variant: #d3e4fe;
-  --color-surface-dim: #cbdbf5;
-  --color-on-primary-container: #cad3ff;
-  --color-on-tertiary: #ffffff;
-  --color-surface-container-highest: #d3e4fe;
-  --color-secondary-container: #dae2fd;
-  --color-surface-container: #e5eeff;
-  --color-on-tertiary-fixed: #002114;
-  --color-surface-bright: #f8f9ff;
-  --color-on-secondary-container: #5c647a;
-  --color-surface: #f8f9ff;
-  --color-inverse-primary: #b7c4ff;
+  /* Way Home Night-Time Campus Design Tokens */
+  --color-background: #0A1020;
+  --color-surface: #0A1020;
+  --color-surface-dim: #070B16;
+  --color-surface-bright: #121A2E;
+  --color-surface-container-lowest: #121A2E;
+  --color-surface-container-low: #151F36;
+  --color-surface-container: #1A2440;
+  --color-surface-container-high: #212D4F;
+  --color-surface-container-highest: #2A3656;
+  --color-surface-variant: #1A2440;
 
-  --radius-sm: 0.125rem;
-  --radius: 0.25rem;
-  --radius-md: 0.375rem;
-  --radius-lg: 0.5rem;
-  --radius-xl: 0.75rem;
+  --color-on-background: #EAF0FB;
+  --color-on-surface: #EAF0FB;
+  --color-on-surface-variant: #9AA8C3;
+  --color-outline: #7D8CA8;
+  --color-outline-variant: #2A3656;
+
+  --color-primary: #2563EB;
+  --color-primary-container: #1D4ED8;
+  --color-on-primary: #FFFFFF;
+  --color-on-primary-container: #EAF0FB;
+  --color-primary-fixed: #1B2D58;
+  --color-on-primary-fixed: #9FC2FF;
+  --color-on-primary-fixed-variant: #5B93FF;
+  --color-primary-fixed-dim: #5B93FF;
+  --color-surface-tint: #5B93FF;
+
+  --color-secondary: #5B93FF;
+  --color-on-secondary: #0A1020;
+  --color-secondary-container: #1C2E57;
+  --color-on-secondary-container: #CBE0FF;
+  --color-secondary-fixed: #1C2E57;
+  --color-on-secondary-fixed: #EAF0FB;
+  --color-on-secondary-fixed-variant: #9AA8C3;
+  --color-secondary-fixed-dim: #5B93FF;
+
+  --color-tertiary: #2FBF8A;
+  --color-on-tertiary: #062117;
+  --color-tertiary-container: #103A31;
+  --color-on-tertiary-container: #7AF0C1;
+  --color-tertiary-fixed: #103A31;
+  --color-on-tertiary-fixed: #A7F3D0;
+  --color-tertiary-fixed-dim: #3FD8E8;
+
+  --color-error: #E5484D;
+  --color-on-error: #FFFFFF;
+  --color-error-container: #3D1620;
+  --color-on-error-container: #FECACA;
+
+  --color-inverse-surface: #EAF0FB;
+  --color-inverse-on-surface: #0A1020;
+  --color-inverse-primary: #5B93FF;
+
+  /* Explicit Way Home aliases */
+  --color-wh-bg: #0A1020;
+  --color-wh-surface: #121A2E;
+  --color-wh-raised: #1A2440;
+  --color-wh-border: #2A3656;
+  --color-wh-text: #EAF0FB;
+  --color-wh-muted: #9AA8C3;
+  --color-wh-primary: #2563EB;
+  --color-wh-link: #5B93FF;
+  --color-wh-cyan: #3FD8E8;
+  --color-wh-success: #2FBF8A;
+  --color-wh-warning: #F2A93B;
+  --color-wh-danger: #E5484D;
+
+  /* Radii: 8px controls, 14px cards, 22px overlays */
+  --radius-sm: 4px;
+  --radius: 8px;
+  --radius-md: 8px;
+  --radius-lg: 14px;
+  --radius-xl: 14px;
+  --radius-2xl: 22px;
   --radius-full: 9999px;
 
+  /* 4px grid spacing */
   --spacing-space-xs: 0.25rem;
+  --spacing-space-sm: 0.5rem;
+  --spacing-space-md: 1rem;
+  --spacing-space-lg: 1.5rem;
+  --spacing-space-xl: 2rem;
+  --spacing-space-2xl: 3rem;
   --spacing-gutter: 1.5rem;
   --spacing-margin: 2rem;
   --spacing-margin-mobile: 1rem;
   --spacing-gutter-mobile: 1rem;
-  --spacing-space-xl: 2rem;
-  --spacing-space-lg: 1.5rem;
-  --spacing-space-sm: 0.5rem;
-  --spacing-space-2xl: 3rem;
-  --spacing-space-md: 1rem;
 
-  --font-code-sm: JetBrains Mono, monospace;
-  --font-body-md: Inter, sans-serif;
-  --font-label-sm: Inter, sans-serif;
-  --font-label-md: Inter, sans-serif;
-  --font-display-lg-mobile: Inter, sans-serif;
-  --font-label-lg: Inter, sans-serif;
-  --font-body-lg: Inter, sans-serif;
-  --font-display-lg: Inter, sans-serif;
-  --font-headline-lg: Inter, sans-serif;
-  --font-body-sm: Inter, sans-serif;
-  --font-headline-sm: Inter, sans-serif;
-  --font-headline-md: Inter, sans-serif;
+  /* Typography */
+  --font-sans: "Source Sans 3", system-ui, -apple-system, sans-serif;
+  --font-heading: "Sora", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-code-sm: "JetBrains Mono", monospace;
+  --font-body-sm: "Source Sans 3", sans-serif;
+  --font-body-md: "Source Sans 3", sans-serif;
+  --font-body-lg: "Source Sans 3", sans-serif;
+  --font-label-sm: "Source Sans 3", sans-serif;
+  --font-label-md: "Source Sans 3", sans-serif;
+  --font-label-lg: "Source Sans 3", sans-serif;
+  --font-headline-sm: "Sora", sans-serif;
+  --font-headline-md: "Sora", sans-serif;
+  --font-headline-lg: "Sora", sans-serif;
+  --font-display-lg-mobile: "Sora", sans-serif;
+  --font-display-lg: "Sora", sans-serif;
 }
 
 @layer utilities {
+  .font-heading {
+    font-family: var(--font-heading);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
   .text-code-sm {
-    font-size: 12px;
-    line-height: 16px;
+    font-family: var(--font-mono);
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 400;
+  }
+
+  .text-body-sm {
+    font-size: 14px;
+    line-height: 20px;
     font-weight: 400;
   }
 
   .text-body-md {
-    font-size: 14px;
-    line-height: 20px;
-    font-weight: 400;
-  }
-
-  .text-label-sm {
-    font-size: 11px;
-    line-height: 14px;
-    letter-spacing: 0.03em;
-    font-weight: 600;
-  }
-
-  .text-label-md {
-    font-size: 12px;
-    line-height: 16px;
-    letter-spacing: 0.01em;
-    font-weight: 500;
-  }
-
-  .text-display-lg-mobile {
-    font-size: 26px;
-    line-height: 34px;
-    letter-spacing: -0.015em;
-    font-weight: 600;
-  }
-
-  .text-label-lg {
-    font-size: 14px;
-    line-height: 20px;
-    font-weight: 500;
-  }
-
-  .text-body-lg {
     font-size: 16px;
     line-height: 24px;
     font-weight: 400;
   }
 
-  .text-display-lg {
-    font-size: 32px;
-    line-height: 40px;
-    letter-spacing: -0.02em;
+  .text-body-lg {
+    font-size: 18px;
+    line-height: 28px;
+    font-weight: 400;
+  }
+
+  .text-label-sm {
+    font-size: 14px;
+    line-height: 18px;
+    letter-spacing: 0.01em;
     font-weight: 600;
   }
 
-  .text-headline-lg {
+  .text-label-md {
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 500;
+  }
+
+  .text-label-lg {
+    font-size: 16px;
+    line-height: 22px;
+    font-weight: 600;
+  }
+
+  .text-headline-sm {
+    font-family: var(--font-heading);
+    font-size: 18px;
+    line-height: 26px;
+    letter-spacing: -0.01em;
+    font-weight: 600;
+  }
+
+  .text-headline-md {
+    font-family: var(--font-heading);
     font-size: 24px;
     line-height: 32px;
     letter-spacing: -0.015em;
     font-weight: 600;
   }
 
-  .text-body-sm {
-    font-size: 13px;
-    line-height: 18px;
-    letter-spacing: 0.005em;
-    font-weight: 400;
-  }
-
-  .text-headline-sm {
-    font-size: 18px;
-    line-height: 26px;
-    letter-spacing: -0.005em;
+  .text-headline-lg {
+    font-family: var(--font-heading);
+    font-size: 24px;
+    line-height: 32px;
+    letter-spacing: -0.02em;
     font-weight: 600;
   }
 
-  .text-headline-md {
-    font-size: 20px;
-    line-height: 28px;
-    letter-spacing: -0.01em;
+  .text-display-lg-mobile {
+    font-family: var(--font-heading);
+    font-size: 24px;
+    line-height: 32px;
+    letter-spacing: -0.02em;
     font-weight: 600;
+  }
+
+  .text-display-lg {
+    font-family: var(--font-heading);
+    font-size: 32px;
+    line-height: 40px;
+    letter-spacing: -0.025em;
+    font-weight: 600;
+  }
+
+  .text-display-hero {
+    font-family: var(--font-heading);
+    font-size: 48px;
+    line-height: 54px;
+    letter-spacing: -0.03em;
+    font-weight: 700;
+  }
+
+  @media (min-width: 1024px) {
+    .text-display-hero {
+      font-size: 72px;
+      line-height: 76px;
+    }
+  }
+
+  .wh-glass {
+    background-color: rgba(18, 26, 46, 0.82);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(42, 54, 86, 0.85);
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
   }
 }
 
 @layer base {
-
   html,
   body {
-    width: 100vw;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
     margin: 0;
     padding: 0;
+    color-scheme: dark;
   }
 
   body {
     overscroll-behavior: none;
-    background-color: var(--color-surface);
+    background-color: var(--color-background);
     color: var(--color-on-surface);
-    font-size: 14px;
-    line-height: 20px;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 24px;
     font-weight: 400;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-heading);
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #5B93FF;
+    outline-offset: 2px;
   }
 
   .pb-safe {
@@ -198,8 +285,20 @@
   }
 }
 
+/* Readable scrollbars for tables and lists while keeping pill strips clean */
 ::-webkit-scrollbar {
-  display: none;
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(154, 168, 195, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(154, 168, 195, 0.45);
 }
 
 /* Campus map popup / marker styling */

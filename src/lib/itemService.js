@@ -1,5 +1,12 @@
 import { apiRequest } from "./apiClient";
 import { hasValidCoords } from "./geo";
+import {
+  createDemoItem,
+  getDemoItemById,
+  getDemoItems,
+  IS_DEMO_MODE,
+  updateDemoItem,
+} from "./demoData";
 
 /**
  * Item service backed by the Express API (`/api/items`).
@@ -11,6 +18,57 @@ import { hasValidCoords } from "./geo";
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
+
+export const SIGNED_URL_EXPIRY_BUFFER_MS = 20_000;
+const DEFAULT_SIGNED_URL_TTL_MS = 300_000;
+const CLOUDINARY_UNAVAILABLE_COOLDOWN_MS = 30_000;
+
+const signedImageCache = new Map();
+const signedImageInFlight = new Map();
+const signedImageInvalidatedListeners = new Set();
+let cloudinaryUnavailableUntilMs = 0;
+
+/** Subscribe to cache invalidation events for replaced or removed item images. */
+export function onSignedImageInvalidated(listener) {
+  signedImageInvalidatedListeners.add(listener);
+  return () => signedImageInvalidatedListeners.delete(listener);
+}
+
+/** Invalidate cached signed URL(s) after image replacement or removal. */
+export function invalidateSignedImageCache(imagePath) {
+  if (imagePath) {
+    signedImageCache.delete(imagePath);
+  } else {
+    signedImageCache.clear();
+  }
+
+  for (const listener of signedImageInvalidatedListeners) {
+    try {
+      listener(imagePath || null);
+    } catch (error) {
+      console.warn("Signed-image invalidation listener failed:", error);
+    }
+  }
+}
+
+/** True when a cached signed URL record has not entered the expiry buffer window. */
+export function isSignedImageRecordFresh(record, now = Date.now()) {
+  return Boolean(record?.url) && now < record.expiresAtMs - SIGNED_URL_EXPIRY_BUFFER_MS;
+}
+
+function computeSignedUrlExpiresAtMs(data, now = Date.now()) {
+  const expiresAtSec = Number(data?.expiresAt);
+  if (Number.isFinite(expiresAtSec) && expiresAtSec > 0) {
+    return expiresAtSec * 1000;
+  }
+
+  const ttlSeconds = Number(data?.ttlSeconds);
+  if (Number.isFinite(ttlSeconds) && ttlSeconds > 0) {
+    return now + ttlSeconds * 1000;
+  }
+
+  return now + DEFAULT_SIGNED_URL_TTL_MS;
+}
 
 /** Map a frontend item payload onto the POST/PATCH /api/items contract. */
 function toItemPayload(itemData = {}) {
@@ -52,7 +110,11 @@ async function fetchItemPages(buildPath) {
  * The signature endpoint validates configuration before it validates `itemId`,
  * so a 400 means "configured" and a 503 means "not configured".
  */
-async function assertImageUploadAvailable() {
+export async function assertImageUploadAvailable() {
+  if (IS_DEMO_MODE) {
+    throw new Error("Photo uploads are unavailable in Demo Mode — submit or edit without a photo.");
+  }
+
   try {
     await apiRequest("/api/items/upload-signature");
   } catch (error) {
@@ -119,16 +181,102 @@ export async function uploadItemImage(file, userId, itemId) {
   return result.public_id;
 }
 
+/** Remove a stored image and propagate API failures cleanly (owner-only). */
+export async function removeItemImage(publicId) {
+  if (!publicId) return false;
+  await apiRequest(`/api/items/image/${encodeURIComponent(publicId)}`, { method: "DELETE" });
+  invalidateSignedImageCache(publicId);
+  return true;
+}
+
+/**
+ * Upload or replace an existing item's photo through the signed Cloudinary flow
+ * and persist `imagePublicId` via PATCH /api/items/:id.
+ */
+export async function attachItemImage(itemId, file, userId) {
+  if (!itemId) throw new Error("Item ID is required.");
+  if (!file) throw new Error("Please choose an image file.");
+  if (!userId) throw new Error("You must be signed in to upload a photo.");
+
+  await assertImageUploadAvailable();
+  const publicId = await uploadItemImage(file, userId, itemId);
+  return updateItemImagePath(itemId, publicId);
+}
 /** Delete a stored image (best-effort, owner-only — enforced by the API). */
 export async function deleteItemImage(publicId) {
   if (!publicId) return false;
 
   try {
     await apiRequest(`/api/items/image/${encodeURIComponent(publicId)}`, { method: "DELETE" });
+    invalidateSignedImageCache(publicId);
     return true;
   } catch (error) {
     console.warn("Could not delete item image:", error.message);
     return false;
+  }
+}
+
+/**
+ * Resolve a stored public id into `{ url, expiresAtMs }`, using a shared
+ * in-memory cache, expiry buffer, and in-flight request deduplication.
+ */
+export async function getSignedImageRecord(imagePath, { forceRefresh = false } = {}) {
+  if (!imagePath || IS_DEMO_MODE) return null;
+
+  if (forceRefresh) {
+    signedImageCache.delete(imagePath);
+  } else {
+    const cached = signedImageCache.get(imagePath);
+    if (isSignedImageRecordFresh(cached)) {
+      return cached;
+    }
+    signedImageCache.delete(imagePath);
+
+    if (Date.now() < cloudinaryUnavailableUntilMs) {
+      return null;
+    }
+
+    const existingPromise = signedImageInFlight.get(imagePath);
+    if (existingPromise) {
+      return existingPromise;
+    }
+  }
+
+  const requestPromise = (async () => {
+    try {
+      const payload = await apiRequest(
+        `/api/items/image-url?publicId=${encodeURIComponent(imagePath)}`,
+      );
+      const url = payload?.data?.url;
+      if (typeof url !== "string" || !url.trim()) {
+        return null;
+      }
+
+      cloudinaryUnavailableUntilMs = 0;
+      const record = {
+        url: url.trim(),
+        expiresAtMs: computeSignedUrlExpiresAtMs(payload.data),
+      };
+      signedImageCache.set(imagePath, record);
+      return record;
+    } catch (error) {
+      if (error?.status === 503 || error?.code === "IMAGE_UPLOAD_UNAVAILABLE") {
+        cloudinaryUnavailableUntilMs = Date.now() + CLOUDINARY_UNAVAILABLE_COOLDOWN_MS;
+      }
+      // Not configured, not found, or not signed in: show the placeholder.
+      console.warn("Could not resolve a signed image URL:", error?.message || error);
+      return null;
+    }
+  })();
+
+  signedImageInFlight.set(imagePath, requestPromise);
+
+  try {
+    return await requestPromise;
+  } finally {
+    if (signedImageInFlight.get(imagePath) === requestPromise) {
+      signedImageInFlight.delete(imagePath);
+    }
   }
 }
 
@@ -141,26 +289,38 @@ export async function deleteItemImage(publicId) {
  * keeps ItemImage / CampusIncidentMap on their placeholder instead of a broken
  * image.
  */
-export async function getSignedImageUrl(imagePath) {
-  if (!imagePath) return null;
+export async function getSignedImageUrl(imagePath, options = {}) {
+  const record = await getSignedImageRecord(imagePath, options);
+  return record?.url || null;
+}
 
-  try {
-    const payload = await apiRequest(
-      `/api/items/image-url?publicId=${encodeURIComponent(imagePath)}`,
-    );
-    return payload?.data?.url || null;
-  } catch (error) {
-    // Not configured, not found, or not signed in: show the placeholder.
-    console.warn("Could not resolve a signed image URL:", error?.message || error);
-    return null;
-  }
+/** Fetch a single item by ID (`GET /api/items/:id`). */
+export async function fetchItemById(id) {
+  if (!id) throw new Error("Item ID is required.");
+  if (IS_DEMO_MODE) return getDemoItemById(id);
+  const payload = await apiRequest(`/api/items/${encodeURIComponent(id)}`);
+  return payload?.data?.item ?? null;
+}
+
+/** Update supported fields on an item (`PATCH /api/items/:id`). */
+export async function updateItem(id, itemData = {}) {
+  if (!id) throw new Error("Item ID is required.");
+  const body = toItemPayload(itemData);
+  if (IS_DEMO_MODE) return updateDemoItem(id, body);
+  const payload = await apiRequest(`/api/items/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body,
+  });
+  return payload?.data?.item ?? null;
 }
 
 /** Insert a new item; the reporter is taken from the access token. */
 export async function insertItem(itemData) {
+  const body = toItemPayload(itemData);
+  if (IS_DEMO_MODE) return createDemoItem(body);
   const payload = await apiRequest("/api/items", {
     method: "POST",
-    body: toItemPayload(itemData),
+    body,
   });
 
   return payload.data.item;
@@ -173,22 +333,34 @@ export async function updateItemImagePath(id, imagePublicId) {
     body: { imagePublicId },
   });
 
+  if (imagePublicId) {
+    invalidateSignedImageCache(imagePublicId);
+  }
+  if (id) {
+    invalidateSignedImageCache(`retrivium/items/${id}/photo`);
+  }
+
   return payload.data.item;
 }
 
 /** Fetch every item for Browse (newest first, paged). */
 export async function fetchAllItems() {
+  if (IS_DEMO_MODE) return getDemoItems();
   return fetchItemPages((page) => `/api/items?page=${page}&limit=${PAGE_SIZE}`);
 }
 
 /** Fetch only the signed-in user's reports (server-scoped ownership). */
 export async function fetchMyItems(userId) {
   if (!userId) return [];
+  if (IS_DEMO_MODE) {
+    return getDemoItems().filter((item) => item.reporterId === userId);
+  }
   return fetchItemPages((page) => `/api/items?mine=true&page=${page}&limit=${PAGE_SIZE}`);
 }
 
 /** Fetch every item for the Security Desk console (Security/Admin only). */
 export async function fetchSecurityItems() {
+  if (IS_DEMO_MODE) return getDemoItems();
   return fetchItemPages((page) => `/api/security/items?page=${page}&limit=${PAGE_SIZE}`);
 }
 
@@ -294,5 +466,7 @@ export function normalizeDbItem(row) {
     markerId: null,
     _fromDb: true,
     created_at: createdAt,
+    updatedAt: row.updatedAt || null,
+    resolvedAt: row.resolvedAt || null,
   };
 }

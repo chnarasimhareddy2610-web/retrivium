@@ -1,4 +1,10 @@
-import { apiRequest } from "./apiClient";
+import { ApiError, apiRequest, formatApiErrorMessage } from "./apiClient";
+import {
+  completeDemoHandover,
+  getDemoApprovedClaimForItem,
+  getDemoHandoverForItem,
+  IS_DEMO_MODE,
+} from "./demoData";
 
 /**
  * Item recovery / handover service.
@@ -22,35 +28,55 @@ export function recoveryLabel(state) {
   return RECOVERY_LABELS[state] || null;
 }
 
-/** Map server error text to something a human can act on. */
-function friendlyHandoverError(raw = "") {
-  const message = String(raw);
+/**
+ * Map Express API handover errors (status, code, details, message) to clear
+ * user-facing guidance while preserving useful server messages.
+ */
+export function friendlyHandoverError(error) {
+  if (!error) return "Failed to complete handover.";
+  if (typeof error === "string") return error;
 
-  if (message.includes("handover_forbidden") || message.includes("Only Security Desk")) {
-    return "Only Security Desk or Admin users can complete a handover.";
+  const status = Number(error.status) || 0;
+  const code = error.code;
+  const message = typeof error.message === "string" ? error.message.trim() : "";
+
+  if (code === "REFRESH_TOKEN_REUSED") {
+    return formatApiErrorMessage(error);
   }
-  if (message.includes("already been handed over") || message.includes("already_handed_over")) {
-    return "This item has already been handed over.";
-  }
-  if (message.includes("No approved claim") || message.includes("claim_not_approved")) {
-    return "The claim for this item is not approved yet.";
-  }
-  if (message.includes("claim_required")) {
-    return "No claim exists for this item, so it cannot be handed over.";
-  }
-  if (message.includes("receiver_must_match_approved_claim") || message.includes("Receiver must be")) {
-    return "The receiver must be the approved claimant.";
-  }
-  if (message.includes("invalid_transition") || message.includes("not a found item")) {
-    return "This item is not awaiting a handover.";
-  }
-  if (message.includes("Item not found") || message.includes("item_not_found")) {
-    return "Item not found.";
-  }
-  if (message.includes("not_authenticated") || message.includes("Authentication required")) {
+  if (code === "NO_ACCESS_TOKEN" || code === "INVALID_ACCESS_TOKEN" || status === 401) {
     return "You must be signed in to complete a handover.";
   }
-  return message;
+  if (code === "INSUFFICIENT_ROLE") {
+    return "Only Security Desk or Admin users can complete a handover.";
+  }
+  if (code === "ORIGIN_NOT_ALLOWED") {
+    return "Handover blocked because this app origin is not permitted by the API.";
+  }
+  if (code === "INVALID_IDENTIFIER") {
+    return message || "The item, claim, or receiver identifier is invalid.";
+  }
+  if (code === "VALIDATION_ERROR") {
+    return formatApiErrorMessage(error, "Please check the handover details and try again.");
+  }
+  if (code === "RATE_LIMITED" || status === 429) {
+    return message || "Too many requests. Please wait a moment and try again.";
+  }
+
+  switch (status) {
+    case 400:
+      return message || "This item cannot be handed over in its current state.";
+    case 403:
+      return message || "You are not allowed to complete this handover.";
+    case 404:
+      return message || "Item not found.";
+    case 409:
+      return message || "This item has already been handed over.";
+    default:
+      if (status >= 500) {
+        return "A server error occurred while completing the handover. Please try again shortly.";
+      }
+      return formatApiErrorMessage(error, "Failed to complete handover.");
+  }
 }
 
 /**
@@ -69,6 +95,15 @@ export async function completeHandover({ itemId, claimId, receiverId, notes }) {
   }
 
   try {
+    if (IS_DEMO_MODE) {
+      return completeDemoHandover({
+        itemId,
+        claimId: claimId || null,
+        receiverId,
+        notes: notes?.trim() || null,
+      });
+    }
+
     const payload = await apiRequest(
       `/api/security/items/${encodeURIComponent(itemId)}/handover`,
       {
@@ -83,9 +118,12 @@ export async function completeHandover({ itemId, claimId, receiverId, notes }) {
 
     return payload.data.handover;
   } catch (error) {
-    // Keep the original failure attached so the underlying status/code is not
-    // lost while the message is made human-readable.
-    throw new Error(friendlyHandoverError(error.message), { cause: error });
+    // Preserve status, code, and details while turning API errors into clear messages.
+    throw new ApiError(friendlyHandoverError(error), {
+      status: error?.status ?? 0,
+      code: error?.code || "HANDOVER_FAILED",
+      details: error?.details ?? null,
+    });
   }
 }
 
@@ -95,6 +133,7 @@ export async function completeHandover({ itemId, claimId, receiverId, notes }) {
  */
 export async function fetchApprovedClaimForItem(itemId) {
   if (!itemId) return null;
+  if (IS_DEMO_MODE) return getDemoApprovedClaimForItem(itemId);
 
   const params = new URLSearchParams({ itemId, status: "approved" });
   const payload = await apiRequest(`/api/claims?${params.toString()}`);
@@ -106,6 +145,7 @@ export async function fetchApprovedClaimForItem(itemId) {
 /** The handover record for an item, or null when it has not been handed over. */
 export async function fetchHandoverForItem(itemId) {
   if (!itemId) return null;
+  if (IS_DEMO_MODE) return getDemoHandoverForItem(itemId);
 
   const payload = await apiRequest(
     `/api/security/items/${encodeURIComponent(itemId)}/handover`,

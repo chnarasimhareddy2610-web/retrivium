@@ -1,3 +1,5 @@
+import fullLogoSrc from "../assets/brand/retrivium-logo.png";
+
 function Footer() {
   return (
     <footer style={{
@@ -15,19 +17,14 @@ function Footer() {
       }}>
 
         {/* Brand */}
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          <div style={{
-            width: "28px", height: "28px",
-            background: "linear-gradient(135deg, var(--cyan), var(--blue))",
-            borderRadius: "8px",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            fontFamily: "var(--font-display)", fontWeight: 800, fontSize: "12px", color: "#000",
-          }}>R</div>
+        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+          <img
+            src={fullLogoSrc}
+            alt="Retrivium — Find, Report, Reclaim"
+            style={{ width: "48px", height: "48px", objectFit: "contain" }}
+          />
           <div>
-            <p style={{ fontFamily: "var(--font-display)", fontWeight: 700, fontSize: "13px", color: "var(--text-primary)" }}>
-              RETRIVIUM
-            </p>
-            <p style={{ fontFamily: "var(--font-body)", fontSize: "11px", color: "var(--text-muted)" }}>
+            <p style={{ fontFamily: "var(--font-body)", fontSize: "12px", color: "var(--text-muted)" }}>
               Intelligent Campus Recovery Network
             </p>
           </div>

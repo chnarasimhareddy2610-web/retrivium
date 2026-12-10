@@ -1,57 +1,72 @@
-import ItemImage from "../common/ItemImage";
-import { recoveryLabel } from "../../lib/handoverService";
+import { Link } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
+import { isSecurityOrAdminRole } from "../../lib/roleUtils";
+import { Button, ItemCard } from "../ui";
 
-export default function FeedCard({ item, onClickFocus }) {
-  const isFound = item.status === "Found";
-  const isResolved = item.status === "Resolved";
-  const badgeVariant =
-    isResolved
-      ? "bg-surface-container-high text-on-surface-variant"
-      : isFound
-      ? "bg-tertiary-container/10 text-tertiary"
-      : "bg-error-container text-error";
+export default function FeedCard({
+  item,
+  selected = false,
+  onClickFocus,
+  onHover = null,
+}) {
+  const { user, profile } = useAuth();
+  const userRole = profile?.role || user?.role || user?.user_metadata?.role;
+  const isSecurity = isSecurityOrAdminRole(userRole);
+  const isOwner = Boolean(user?.id && item.reportedBy && item.reportedBy === user.id);
+
+  const canClaim =
+    !isSecurity &&
+    !isOwner &&
+    item._fromDb &&
+    item.status === "Found" &&
+    item.recoveryState !== "handed_over" &&
+    item.recoveryState !== "claim_approved";
 
   return (
-    <div className={`p-space-sm bg-surface-container-lowest rounded-xl shadow-xs hover:shadow-md transition-shadow flex items-center justify-between gap-space-sm ${item.highlighted ? "ring-2 ring-primary" : ""}`}>
-      <div className="flex items-center gap-space-sm min-w-0">
-        <div className="w-12 h-12 rounded-lg bg-surface-container-low overflow-hidden flex-shrink-0">
-          <ItemImage
-            image={item.image}
-            imagePath={item.image_path}
-            alt={item.name}
-            className="w-full h-full object-cover"
-          />
-        </div>
-        <div className="flex flex-col min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className={`px-1.5 py-0.5 rounded font-label-sm text-[10px] font-semibold ${badgeVariant}`}>
-              {item.status.toUpperCase()}
-            </span>
-            <span className="font-code-sm text-[11px] text-outline">{item.tag || "UNK-0000"}</span>
-            {recoveryLabel(item.recoveryState) && (
-              <span
-                className="px-1.5 py-0.5 rounded font-label-sm text-[10px] font-medium bg-surface-container text-on-surface-variant"
-                title="Recovery stage"
-              >
-                {recoveryLabel(item.recoveryState)}
+    <ItemCard
+      item={item}
+      isOwner={isOwner}
+      selected={selected || Boolean(item.highlighted)}
+      onHover={onHover}
+      actions={
+        <>
+          {canClaim && (
+            <Link
+              to={`/claims?itemId=${encodeURIComponent(item.id)}`}
+              className="min-h-[44px] px-3.5 py-2 rounded-[8px] bg-[#2563EB] text-white hover:bg-[#1D4ED8] text-[14px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                verified
               </span>
-            )}
-          </div>
-          <h4 className="font-label-lg text-label-lg text-on-surface truncate font-semibold mt-0.5">{item.name}</h4>
-          <span className="font-body-sm text-body-sm text-on-surface-variant truncate">{item.location}</span>
-        </div>
-      </div>
-      <button 
-        onClick={() => onClickFocus(item.id)}
-        className={`flex-shrink-0 px-2.5 py-1.5 rounded-lg font-label-sm text-label-sm flex items-center gap-1 transition-colors ${
-          item.highlighted 
-            ? "bg-primary text-on-primary"
-            : "bg-surface-container text-on-surface-variant hover:bg-primary hover:text-on-primary"
-        }`}
-      >
-        <span className="material-symbols-outlined text-[14px]">my_location</span>
-        <span className="hidden sm:inline">{item.highlighted ? "Focused" : "Focus"}</span>
-      </button>
-    </div>
+              <span>Claim</span>
+            </Link>
+          )}
+          <Link
+            to={`/items/${item.id}`}
+            className="min-h-[44px] px-3.5 py-2 rounded-[8px] bg-[#1A2440] border border-[#2A3656] hover:border-[#5B93FF]/60 text-[14px] font-semibold text-[#EAF0FB] inline-flex items-center gap-1.5 transition-colors"
+          >
+            <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+              visibility
+            </span>
+            <span>Details</span>
+          </Link>
+          {onClickFocus && (
+            <Button
+              variant={selected || item.highlighted ? "cyan" : "secondary"}
+              size="sm"
+              onClick={() => onClickFocus(item.id)}
+              aria-pressed={selected || Boolean(item.highlighted)}
+              icon={
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  my_location
+                </span>
+              }
+            >
+              {selected || item.highlighted ? "Focused" : "Focus"}
+            </Button>
+          )}
+        </>
+      }
+    />
   );
 }

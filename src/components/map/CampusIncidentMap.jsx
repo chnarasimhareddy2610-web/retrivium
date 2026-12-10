@@ -1,8 +1,9 @@
 import { useEffect, useState, useMemo } from "react";
+import { Link } from "react-router-dom";
 import { MapContainer, TileLayer, Marker, Popup, Circle, CircleMarker, useMap } from "react-leaflet";
 import L from "leaflet";
 import { useAppData } from "../../context/AppDataContext";
-import { getSignedImageUrl } from "../../lib/itemService";
+import useSignedImage from "../../hooks/useSignedImage";
 import { hasValidCoords } from "../../lib/geo";
 import { getLocationHotspots, ZONE_CENTROIDS } from "../../lib/locationIntelligenceService";
 
@@ -21,21 +22,25 @@ const CAMPUS_BOUNDS = [
   [12.9372, 77.6135],
 ];
 
-const TILE_URL = "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png";
+const TILE_URL = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
 const TILE_ATTR =
   "&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors &copy; <a href=\"https://carto.com/attributions\">CARTO</a>";
 
 // ---- Marker icons ----------------------------------------------------------------
 
 function statusColor(status) {
-  if (status === "Found") return "#10b981";
-  if (status === "Resolved") return "#64748b";
-  return "#f43f5e"; // Lost
+  if (status === "Found") return "#3FD8E8";
+  if (status === "Resolved") return "#2FBF8A";
+  return "#F2A93B"; // Lost
 }
 
-function itemIcon(status, index = 0) {
+function itemIcon(status, index = 0, highlighted = false) {
   const color = statusColor(status);
   const rotation = index * 36;
+  const ring = highlighted
+    ? "0 0 0 4px rgba(63,216,232,0.75), 0 8px 22px rgba(0,0,0,0.45)"
+    : "0 4px 14px rgba(0,0,0,0.28), 0 0 0 2px rgba(255,255,255,0.75)";
+  const scale = highlighted ? "scale(1.18)" : "scale(1)";
   return L.divIcon({
     className: "incident-marker",
     html: `
@@ -44,11 +49,12 @@ function itemIcon(status, index = 0) {
         width:34px;height:34px;
         display:flex;align-items:center;justify-content:center;
         background:${color};
-        color:#fff;
+        color:#0A1020;
         border-radius:50%;
-        box-shadow:0 4px 14px rgba(0,0,0,0.22), 0 0 0 3px rgba(255,255,255,0.7);
-        border:1px solid rgba(255,255,255,0.9);
-        transform:rotate(${rotation}deg);
+        box-shadow:${ring};
+        border:1.5px solid #EAF0FB;
+        transform:rotate(${rotation}deg) ${scale};
+        transition:transform 180ms ease-out;
       ">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
           ${status === "Found"
@@ -56,7 +62,7 @@ function itemIcon(status, index = 0) {
             : "<path d='M12 3 2 12h3v8h6v-6h3z'/>"}
         </svg>
       </div>
-      ${index > 0 ? `<div style="position:absolute;left:50%;top:-6px;transform:translateX(-50%);background:#0b1c30;color:#fff;font-size:10px;font-weight:700;border-radius:999px;width:16px;height:16px;display:flex;align-items:center;justify-content:center;border:1.5px solid #fff;">${index + 1}</div>` : ""}
+      ${index > 0 ? `<div style="position:absolute;left:50%;top:-6px;transform:translateX(-50%);background:#0A1020;color:#EAF0FB;font-size:10px;font-weight:700;border-radius:999px;width:16px;height:16px;display:flex;align-items:center;justify-content:center;border:1.5px solid #EAF0FB;">${index + 1}</div>` : ""}
     `,
     iconSize: [34, 34],
     iconAnchor: [17, 17],
@@ -87,14 +93,16 @@ function clusterIcon(count) {
 
 // Exact-GPS marker: a white ring with a colored core, visually distinct from the
 // solid zone-anchor pins so users can tell precise positions apart at a glance.
-function gpsIcon(status) {
+function gpsIcon(status, highlighted = false) {
   const color = statusColor(status);
+  const scale = highlighted ? "scale(1.18)" : "scale(1)";
+  const halo = highlighted ? "rgba(63,216,232,0.42)" : "rgba(63,216,232,0.18)";
   return L.divIcon({
     className: "incident-marker incident-marker--gps",
     html: `
-      <div style="position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;">
-        <span style="position:absolute;inset:0;border-radius:50%;background:rgba(6,182,212,0.18);"></span>
-        <span style="position:relative;display:flex;align-items:center;justify-content:center;width:24px;height:24px;background:#fff;border:3px solid ${color};border-radius:50%;box-shadow:0 3px 10px rgba(0,0,0,0.28),0 0 0 1px rgba(6,182,212,0.5);">
+      <div style="position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;transform:${scale};transition:transform 180ms ease-out;">
+        <span style="position:absolute;inset:0;border-radius:50%;background:${halo};"></span>
+        <span style="position:relative;display:flex;align-items:center;justify-content:center;width:24px;height:24px;background:#0A1020;border:3px solid ${color};border-radius:50%;box-shadow:0 3px 10px rgba(0,0,0,0.45),0 0 0 1px rgba(63,216,232,0.7);">
           <span style="width:8px;height:8px;background:${color};border-radius:50%;"></span>
         </span>
       </div>
@@ -108,28 +116,17 @@ function gpsIcon(status) {
 // ---- Signed thumbnail helper (one request per item) -----------------------------
 
 function SignedThumb({ imagePath, name, size = 56 }) {
-  const [url, setUrl] = useState(null);
-  const [error, setError] = useState(false);
+  const { url, loading, error, onImageError } = useSignedImage(null, imagePath);
 
-  useEffect(() => {
-    if (!imagePath) return;
-    let active = true;
-    getSignedImageUrl(imagePath)
-      .then((u) => {
-        if (active) {
-          if (u) setUrl(u);
-          else setError(true);
-        }
-      })
-      .catch(() => {
-        if (active) setError(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, [imagePath]);
-
-  const inFlight = Boolean(imagePath) && !url && !error;
+  if (loading) {
+    return (
+      <div className="w-full h-full flex items-center justify-center text-on-surface-variant" style={{ background: "rgba(0,0,0,0.04)", borderRadius: 6 }}>
+        <svg className="animate-spin" width={size * 0.3} height={size * 0.3} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <circle cx="12" cy="12" r="10" strokeDasharray="31.4 31.4" strokeDashoffset="10" />
+        </svg>
+      </div>
+    );
+  }
 
   if (!imagePath || error || !url) {
     return (
@@ -146,23 +143,13 @@ function SignedThumb({ imagePath, name, size = 56 }) {
     );
   }
 
-  if (inFlight) {
-    return (
-      <div className="w-full h-full flex items-center justify-center text-on-surface-variant" style={{ background: "rgba(0,0,0,0.04)", borderRadius: 6 }}>
-        <svg className="animate-spin" width={size * 0.3} height={size * 0.3} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-          <circle cx="12" cy="12" r="10" strokeDasharray="31.4 31.4" strokeDashoffset="10" />
-        </svg>
-      </div>
-    );
-  }
-
   return (
     <img
       src={url}
       alt={name}
       className="w-full h-full object-cover rounded-[6px]"
       style={{ border: "1px solid rgba(255,255,255,0.4)" }}
-      onError={() => setError(true)}
+      onError={onImageError}
     />
   );
 }
@@ -171,7 +158,42 @@ function SignedThumb({ imagePath, name, size = 56 }) {
 
 const ITEM_LINK = "/browse";
 
-function itemPopupContent(item, isGps = false) {
+function ItemPopupContent({ item, isGps = false, map }) {
+  const [coordMessage, setCoordMessage] = useState("");
+
+  useEffect(() => {
+    if (!map) return undefined;
+    const handlePopupClose = () => {
+      setCoordMessage("");
+    };
+    map.on("popupclose", handlePopupClose);
+    return () => {
+      map.off("popupclose", handlePopupClose);
+    };
+  }, [map]);
+
+  const handleViewOnMap = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+
+    if (!item || !hasValidCoords(item.latitude, item.longitude) || !map) {
+      setCoordMessage("Exact coordinates are unavailable for this report (shown at campus zone anchor).");
+      return;
+    }
+
+    setCoordMessage("");
+    const targetLat = Number(item.latitude);
+    const targetLng = Number(item.longitude);
+    const currentZoom = typeof map.getZoom === "function" ? map.getZoom() : 16;
+    const targetZoom = Math.max(currentZoom, 18);
+
+    map.closePopup();
+    map.flyTo([targetLat, targetLng], targetZoom, {
+      animate: true,
+      duration: 0.75,
+    });
+  };
+
   const statusStyle =
     item.status === "Found"
       ? "rgba(16,185,129,0.16)"
@@ -262,26 +284,46 @@ function itemPopupContent(item, isGps = false) {
         </div>
       </div>
 
-      <a
-        href={ITEM_LINK}
+      <button
+        type="button"
+        onClick={handleViewOnMap}
         style={{
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
           gap: 6,
+          width: "calc(100% - 20px)",
           margin: "8px 10px 10px",
           padding: "7px 10px",
           background: "#0037b0",
           color: "#fff",
+          border: "none",
           borderRadius: 7,
-          textDecoration: "none",
           fontSize: 12,
           fontWeight: 600,
+          cursor: "pointer",
         }}
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
         View on map
-      </a>
+      </button>
+      {coordMessage && (
+        <div
+          role="status"
+          style={{
+            margin: "0 10px 10px",
+            padding: "6px 8px",
+            borderRadius: 6,
+            background: "#fef3c7",
+            border: "1px solid #fde68a",
+            color: "#92400e",
+            fontSize: 11.5,
+            lineHeight: 1.35,
+          }}
+        >
+          {coordMessage}
+        </div>
+      )}
     </div>
   );
 }
@@ -345,8 +387,8 @@ function clusterPopupContent(groupItems) {
           )}
         </div>
       </div>
-      <a
-        href={ITEM_LINK}
+      <Link
+        to={ITEM_LINK}
         style={{
           display: "flex",
           alignItems: "center",
@@ -364,7 +406,7 @@ function clusterPopupContent(groupItems) {
       >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
         Browse all reports
-      </a>
+      </Link>
     </div>
   );
 }
@@ -373,6 +415,29 @@ function clusterPopupContent(groupItems) {
 
 function MapController({ ready }) {
   const map = useMap();
+
+  useEffect(() => {
+    if (!map) return undefined;
+
+    const container = map.getContainer();
+    map.invalidateSize();
+
+    let observer;
+    if (typeof ResizeObserver !== "undefined" && container) {
+      observer = new ResizeObserver(() => {
+        map.invalidateSize();
+      });
+      observer.observe(container);
+    }
+
+    const handleResize = () => map.invalidateSize();
+    window.addEventListener("resize", handleResize);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [map]);
 
   useEffect(() => {
     if (!map || !ready) return;
@@ -401,7 +466,32 @@ function ResetButton() {
 
 // ---- Indexed markers layer (one marker per visible item, clustered by zone) ------
 
-function IndexedMarkers({ items }) {
+function SelectedItemPanController({ items, selectedItemId }) {
+  const map = useMap();
+
+  useEffect(() => {
+    if (!map || !selectedItemId) return;
+    const item = items.find((i) => i && i.id === selectedItemId);
+    if (!item) return;
+
+    if (hasValidCoords(item.latitude, item.longitude)) {
+      map.flyTo([Number(item.latitude), Number(item.longitude)], 18, {
+        animate: true,
+        duration: 0.65,
+      });
+      return;
+    }
+
+    const zone = item.zone || "Other";
+    const base = ZONE_CENTROIDS[zone] || ZONE_CENTROIDS.Other;
+    map.flyTo(base, 17, { animate: true, duration: 0.65 });
+  }, [map, items, selectedItemId]);
+
+  return null;
+}
+
+function IndexedMarkers({ items, selectedItemId = null, hoveredItemId = null, onSelectItem = null }) {
+  const map = useMap();
   // Build a stable keyed list of markers to render declaratively.
   // Multiple items in the same zone share a centroid; we offset them slightly
   // so individual markers are visible instead of stacked exactly on top of each
@@ -409,6 +499,7 @@ function IndexedMarkers({ items }) {
   // visual separation — not precise item locations.
   const markers = items.reduce((acc, item) => {
     if (!item || !item.id) return acc;
+    const isHighlighted = item.id === selectedItemId || item.id === hoveredItemId;
 
     // Tier 1: exact captured GPS coordinates when the report has them.
     if (hasValidCoords(item.latitude, item.longitude)) {
@@ -416,7 +507,7 @@ function IndexedMarkers({ items }) {
         key: item.id,
         item,
         position: [Number(item.latitude), Number(item.longitude)],
-        icon: gpsIcon(item.status),
+        icon: gpsIcon(item.status, isHighlighted),
         isCluster: false,
         isGps: true,
       });
@@ -453,7 +544,7 @@ function IndexedMarkers({ items }) {
       key: item.id,
       item,
       position: [resolvedBase[0] + dlat, resolvedBase[1] + dlng],
-      icon: itemIcon(item.status, idx),
+      icon: itemIcon(item.status, idx, isHighlighted),
       isCluster: false,
       isGps: false,
     });
@@ -507,6 +598,11 @@ function IndexedMarkers({ items }) {
           position={m.position}
           icon={m.icon}
           propagationStopped={true}
+          eventHandlers={
+            !m.isCluster && onSelectItem
+              ? { click: () => onSelectItem(m.item) }
+              : undefined
+          }
         >
           {m.isCluster ? (
             <Popup maxWidth={280} className="incident-popup">
@@ -514,7 +610,7 @@ function IndexedMarkers({ items }) {
             </Popup>
           ) : (
             <Popup maxWidth={280} className="incident-popup">
-              {itemPopupContent(m.item, m.isGps)}
+              <ItemPopupContent item={m.item} isGps={m.isGps} map={map} />
             </Popup>
           )}
         </Marker>
@@ -707,6 +803,9 @@ export default function CampusIncidentMap({
   activeZone = "All Campus",
   className,
   items: itemsProp,
+  selectedItemId = null,
+  hoveredItemId = null,
+  onSelectItem = null,
   userCoords = null,
   nearMeRadius = 250,
 }) {
@@ -731,39 +830,41 @@ export default function CampusIncidentMap({
   const ready = dbLoaded && items.length > 0;
 
   return (
-    <div style={{ height, width: "100%", position: "relative", background: "#e8edf5" }} className={className || ""}>
+    <div
+      style={{ height, minHeight: "360px", width: "100%", position: "relative", background: "#0A1020" }}
+      className={className || ""}
+    >
       {!dbLoaded ? (
         <div
-          className="absolute inset-0 z-[1000] flex items-center justify-center bg-[rgba(232,237,245,0.7)] backdrop-blur-sm"
-          style={{ color: "#0b1c30" }}
+          className="absolute inset-0 z-[1000] flex items-center justify-center bg-[#0A1020]/80 backdrop-blur-sm text-[#EAF0FB]"
         >
           <div style={{ textAlign: "center" }}>
-            <svg className="animate-spin" width={34} height={34} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ margin: "0 auto 10px" }}>
+            <svg className="animate-spin" width={34} height={34} viewBox="0 0 24 24" fill="none" stroke="#3FD8E8" strokeWidth="2.5" style={{ margin: "0 auto 10px" }}>
               <circle cx="12" cy="12" r="10" strokeDasharray="31.4 31.4" strokeDashoffset="10" />
             </svg>
             <div style={{ fontSize: 14, fontWeight: 600 }}>Loading campus map…</div>
-            <div style={{ fontSize: 12, color: "#475569", marginTop: 4 }}>Locating reports across campus</div>
+            <div style={{ fontSize: 12, color: "#9AA8C3", marginTop: 4 }}>Locating reports across campus</div>
           </div>
         </div>
       ) : counts.lost + counts.found + counts.other === 0 ? (
-        <div className="absolute inset-0 z-[1000] flex items-center justify-center bg-[rgba(232,237,245,0.7)] backdrop-blur-sm" style={{ color: "#0b1c30" }}>
+        <div className="absolute inset-0 z-[1000] flex items-center justify-center bg-[#0A1020]/85 backdrop-blur-sm px-4 text-[#EAF0FB]">
           <div style={{ textAlign: "center", maxWidth: 280 }}>
-            <svg width={34} height={34} viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" style={{ margin: "0 auto 10px" }}>
+            <svg width={34} height={34} viewBox="0 0 24 24" fill="none" stroke="#9AA8C3" strokeWidth="2" style={{ margin: "0 auto 10px" }}>
               <circle cx="12" cy="12" r="10" />
               <path d="M12 8v4M12 16h.01" />
             </svg>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>No reports in this view</div>
-            <div style={{ fontSize: 12, color: "#475569", marginBottom: 10 }}>
+            <div style={{ fontSize: 12, color: "#9AA8C3", marginBottom: 10 }}>
               {activeZone === "All Campus"
                 ? "Try a different filter or report a lost/found item."
                 : `No reports near ${activeZone} right now.`}
             </div>
-            <a
-              href="/reports/lost"
-              style={{ display: "inline-block", background: "#0037b0", color: "#fff", borderRadius: 7, padding: "7px 14px", fontSize: 12, fontWeight: 600, textDecoration: "none" }}
+            <Link
+              to="/reports/lost"
+              style={{ display: "inline-block", background: "#2563EB", color: "#fff", borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 600, textDecoration: "none" }}
             >
               Report an item
-            </a>
+            </Link>
           </div>
         </div>
       ) : (
@@ -772,6 +873,7 @@ export default function CampusIncidentMap({
           zoom={16}
           scrollWheelZoom={true}
           className="h-full w-full"
+          style={{ height: "100%", minHeight: "360px", width: "100%" }}
           attributionControl={true}
         >
           <TileLayer url={TILE_URL} attribution={TILE_ATTR} />
@@ -780,7 +882,13 @@ export default function CampusIncidentMap({
           {/* User Near Me Radius Layer */}
           <NearMeOverlay userCoords={userCoords} radiusMeters={nearMeRadius} />
           {/* Item Markers Layer */}
-          <IndexedMarkers items={items} activeZone={activeZone} />
+          <IndexedMarkers
+            items={items}
+            selectedItemId={selectedItemId}
+            hoveredItemId={hoveredItemId}
+            onSelectItem={onSelectItem}
+          />
+          <SelectedItemPanController items={items} selectedItemId={selectedItemId} />
           <MapController ready={ready} />
           <ResetButton />
           <Legend
@@ -793,12 +901,11 @@ export default function CampusIncidentMap({
 
       {/* visible count badge */}
       <div
-        className="absolute top-3 left-3 z-[1000] flex items-center gap-2 bg-white/85 backdrop-blur-sm rounded-xl px-3 py-1.5 shadow-sm border border-outline-variant/20"
-        style={{ fontSize: 12, color: "#0b1c30", fontWeight: 600 }}
+        className="absolute top-3 left-3 z-[1000] flex items-center gap-2 bg-[#121A2E]/90 backdrop-blur-md rounded-[10px] px-3 py-1.5 shadow-sm border border-[#2A3656] text-[12px] text-[#EAF0FB] font-semibold"
       >
-        <span style={{ fontSize: 11, color: "#64748b", fontWeight: 500, marginRight: 4 }}>Showing</span>
-        <span style={{ fontFamily: "JetBrains Mono, monospace" }}>{items.length}</span>
-        <span style={{ color: "#475569", marginLeft: 2 }}>
+        <span className="text-[11px] text-[#9AA8C3] font-medium">Showing</span>
+        <span className="font-mono text-[#3FD8E8] tabular-nums">{items.length}</span>
+        <span className="text-[#9AA8C3]">
           {items.length === 1 ? "report" : "reports"}
         </span>
       </div>
