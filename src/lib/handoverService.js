@@ -1,10 +1,4 @@
 import { ApiError, apiRequest, formatApiErrorMessage } from "./apiClient";
-import {
-  completeDemoHandover,
-  getDemoApprovedClaimForItem,
-  getDemoHandoverForItem,
-  IS_DEMO_MODE,
-} from "./demoData";
 
 /**
  * Item recovery / handover service.
@@ -95,15 +89,6 @@ export async function completeHandover({ itemId, claimId, receiverId, notes }) {
   }
 
   try {
-    if (IS_DEMO_MODE) {
-      return completeDemoHandover({
-        itemId,
-        claimId: claimId || null,
-        receiverId,
-        notes: notes?.trim() || null,
-      });
-    }
-
     const payload = await apiRequest(
       `/api/security/items/${encodeURIComponent(itemId)}/handover`,
       {
@@ -133,7 +118,6 @@ export async function completeHandover({ itemId, claimId, receiverId, notes }) {
  */
 export async function fetchApprovedClaimForItem(itemId) {
   if (!itemId) return null;
-  if (IS_DEMO_MODE) return getDemoApprovedClaimForItem(itemId);
 
   const params = new URLSearchParams({ itemId, status: "approved" });
   const payload = await apiRequest(`/api/claims?${params.toString()}`);
@@ -145,7 +129,6 @@ export async function fetchApprovedClaimForItem(itemId) {
 /** The handover record for an item, or null when it has not been handed over. */
 export async function fetchHandoverForItem(itemId) {
   if (!itemId) return null;
-  if (IS_DEMO_MODE) return getDemoHandoverForItem(itemId);
 
   const payload = await apiRequest(
     `/api/security/items/${encodeURIComponent(itemId)}/handover`,

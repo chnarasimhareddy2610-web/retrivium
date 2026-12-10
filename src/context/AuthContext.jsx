@@ -8,12 +8,6 @@ import {
   setAccessToken,
 } from "../lib/apiClient";
 import { normalizeRole } from "../lib/roleUtils";
-import {
-  getActiveDemoRole,
-  getActiveDemoUser,
-  IS_DEMO_MODE,
-  setActiveDemoRole,
-} from "../lib/demoData";
 
 /**
  * Authentication context backed by the Express API.
@@ -60,41 +54,11 @@ function toProfile(raw) {
   };
 }
 
-const DEMO_SIGNED_OUT_KEY = "retrivium_demo_signed_out";
-
-function isDemoSignedOut() {
-  if (!IS_DEMO_MODE) return false;
-  try {
-    return window.sessionStorage.getItem(DEMO_SIGNED_OUT_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-function setDemoSignedOut(signedOut) {
-  if (!IS_DEMO_MODE) return;
-  try {
-    if (signedOut) {
-      window.sessionStorage.setItem(DEMO_SIGNED_OUT_KEY, "1");
-    } else {
-      window.sessionStorage.removeItem(DEMO_SIGNED_OUT_KEY);
-    }
-  } catch {
-    // Ignore storage unavailability in restricted browser contexts.
-  }
-}
-
-const INITIAL_DEMO_ACTIVE = IS_DEMO_MODE && !isDemoSignedOut();
-const INITIAL_DEMO_USER_RAW = INITIAL_DEMO_ACTIVE ? getActiveDemoUser() : null;
-const INITIAL_DEMO_USER = INITIAL_DEMO_USER_RAW ? toUser(INITIAL_DEMO_USER_RAW) : null;
-const INITIAL_DEMO_PROFILE = INITIAL_DEMO_USER_RAW ? toProfile(INITIAL_DEMO_USER_RAW) : null;
-const INITIAL_DEMO_SESSION = INITIAL_DEMO_USER ? { user: INITIAL_DEMO_USER } : null;
-
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => INITIAL_DEMO_USER);
-  const [session, setSession] = useState(() => INITIAL_DEMO_SESSION);
-  const [profile, setProfile] = useState(() => INITIAL_DEMO_PROFILE);
-  const [loading, setLoading] = useState(() => !IS_DEMO_MODE);
+  const [user, setUser] = useState(null);
+  const [session, setSession] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [authNotice, setAuthNotice] = useState("");
 
   const clearAuthNotice = useCallback(() => {
@@ -120,8 +84,6 @@ export function AuthProvider({ children }) {
   // Session restoration: the HttpOnly refresh cookie is the only persisted
   // credential, so a reload exchanges it for a fresh in-memory access token.
   useEffect(() => {
-    if (IS_DEMO_MODE) return undefined;
-
     let active = true;
 
     const unsubscribe = onAuthExpired((reason) => {
@@ -155,14 +117,6 @@ export function AuthProvider({ children }) {
 
   const signIn = useCallback(
     async ({ email, password }) => {
-      if (IS_DEMO_MODE) {
-        setDemoSignedOut(false);
-        setAuthNotice("");
-        const activeDemoUser = getActiveDemoUser();
-        applySession({ user: activeDemoUser });
-        return { user: activeDemoUser, accessToken: null };
-      }
-
       const payload = await apiRequest("/api/auth/login", {
         method: "POST",
         body: { email, password },
@@ -178,14 +132,6 @@ export function AuthProvider({ children }) {
 
   const signUp = useCallback(
     async ({ email, password, fullName }) => {
-      if (IS_DEMO_MODE) {
-        setDemoSignedOut(false);
-        setAuthNotice("");
-        const activeDemoUser = getActiveDemoUser();
-        applySession({ user: activeDemoUser });
-        return { user: activeDemoUser, accessToken: null };
-      }
-
       // Public registration always creates a student account (server-side rule).
       const payload = await apiRequest("/api/auth/register", {
         method: "POST",
@@ -200,26 +146,7 @@ export function AuthProvider({ children }) {
     [applySession],
   );
 
-  const switchDemoRole = useCallback(
-    (nextRole) => {
-      if (!IS_DEMO_MODE) return null;
-      setDemoSignedOut(false);
-      setAuthNotice("");
-      const nextDemoUser = setActiveDemoRole(nextRole);
-      applySession({ user: nextDemoUser });
-      return nextDemoUser;
-    },
-    [applySession],
-  );
-
   const signOut = useCallback(async () => {
-    if (IS_DEMO_MODE) {
-      setDemoSignedOut(true);
-      setAuthNotice("");
-      clearSession();
-      return;
-    }
-
     try {
       await apiRequest("/api/auth/logout", { method: "POST", auth: false });
     } catch (error) {
@@ -229,19 +156,12 @@ export function AuthProvider({ children }) {
     }
   }, [clearSession]);
 
-  const demoRole = IS_DEMO_MODE
-    ? normalizeRole(profile?.role || user?.role) || getActiveDemoRole()
-    : null;
-
   const value = useMemo(
     () => ({
       user,
       session,
       profile,
       loading,
-      isDemoMode: IS_DEMO_MODE,
-      demoRole,
-      switchDemoRole,
       authNotice,
       clearAuthNotice,
       signIn,
@@ -253,8 +173,6 @@ export function AuthProvider({ children }) {
       session,
       profile,
       loading,
-      demoRole,
-      switchDemoRole,
       authNotice,
       clearAuthNotice,
       signIn,

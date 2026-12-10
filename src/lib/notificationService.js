@@ -1,10 +1,4 @@
 import { apiRequest } from "./apiClient";
-import {
-  getDemoNotifications,
-  IS_DEMO_MODE,
-  markAllDemoNotificationsRead,
-  markDemoNotificationRead,
-} from "./demoData";
 
 /**
  * Notification service backed by the Express API (`/api/notifications`).
@@ -16,7 +10,6 @@ import {
 /** Fetch the signed-in user's notifications, newest first. */
 export async function fetchMyNotifications(userId) {
   if (!userId) return [];
-  if (IS_DEMO_MODE) return getDemoNotifications();
 
   const payload = await apiRequest("/api/notifications");
   return payload?.data?.notifications ?? [];
@@ -25,7 +18,6 @@ export async function fetchMyNotifications(userId) {
 /** Mark a single notification as read (must belong to the caller). */
 export async function markNotificationRead(notificationId, userId) {
   if (!notificationId || !userId) return null;
-  if (IS_DEMO_MODE) return markDemoNotificationRead(notificationId);
 
   const payload = await apiRequest(
     `/api/notifications/${encodeURIComponent(notificationId)}/read`,
@@ -38,7 +30,6 @@ export async function markNotificationRead(notificationId, userId) {
 /** Mark every notification for the caller as read. */
 export async function markAllNotificationsRead(userId) {
   if (!userId) return null;
-  if (IS_DEMO_MODE) return markAllDemoNotificationsRead();
 
   const payload = await apiRequest("/api/notifications/read-all", { method: "POST" });
   return payload?.data ?? null;

@@ -4,14 +4,6 @@ import {
   CLAIM_FEEDBACK_MAX_LENGTH,
   claimEvidenceLengthError,
 } from "./claimEvidence";
-import {
-  approveDemoClaim,
-  createDemoClaim,
-  getAllDemoClaims,
-  getDemoClaims,
-  IS_DEMO_MODE,
-  rejectDemoClaim,
-} from "./demoData";
 
 /**
  * Claim service backed by the Express API (`/api/claims`).
@@ -30,7 +22,6 @@ import {
  */
 export async function fetchMyClaims(userId) {
   if (!userId) return [];
-  if (IS_DEMO_MODE) return getDemoClaims();
 
   const payload = await apiRequest("/api/claims?mine=true");
   return payload?.data?.claims ?? [];
@@ -78,16 +69,6 @@ export async function createClaim({
   });
   if (evidenceError) throw new Error(evidenceError);
 
-  if (IS_DEMO_MODE) {
-    return createDemoClaim({
-      itemId,
-      notes: trimmedNotes,
-      distinguishingFeatures,
-      knownContents,
-      contextDetails,
-    });
-  }
-
   const payload = await apiRequest("/api/claims", {
     method: "POST",
     body: {
@@ -107,8 +88,6 @@ export async function createClaim({
  * rejects students and only ever returns their own claims).
  */
 export async function fetchAllClaimsForSecurity(query = {}) {
-  if (IS_DEMO_MODE) return getAllDemoClaims(query);
-
   const params = new URLSearchParams();
   if (query.status) params.set("status", query.status);
   if (query.itemId) params.set("itemId", query.itemId);
@@ -124,7 +103,6 @@ export async function fetchAllClaimsForSecurity(query = {}) {
  */
 export async function approveClaim({ claimId }) {
   if (!claimId) throw new Error("Missing parameters to approve claim.");
-  if (IS_DEMO_MODE) return approveDemoClaim({ claimId });
 
   const payload = await apiRequest(`/api/claims/${encodeURIComponent(claimId)}/approve`, {
     method: "POST",
@@ -146,10 +124,6 @@ export async function rejectClaim({ claimId, rejectionReason }) {
     throw new Error(
       `Rejection feedback is too long (${feedback.length}/${CLAIM_FEEDBACK_MAX_LENGTH} characters). Shorten it and try again.`,
     );
-  }
-
-  if (IS_DEMO_MODE) {
-    return rejectDemoClaim({ claimId, rejectionReason: feedback || null });
   }
 
   const payload = await apiRequest(`/api/claims/${encodeURIComponent(claimId)}/reject`, {

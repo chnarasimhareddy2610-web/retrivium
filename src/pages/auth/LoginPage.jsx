@@ -2,7 +2,6 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { formatApiErrorMessage, getFieldErrors } from "../../lib/apiClient";
-import { IS_DEMO_MODE } from "../../lib/demoData";
 import { isSecurityOrAdminRole } from "../../lib/roleUtils";
 import CampusHeroFallback from "../../components/landing/CampusHeroFallback";
 import RetriviumLogo from "../../components/brand/RetriviumLogo";
@@ -23,9 +22,9 @@ export default function LoginPage({ mode }) {
   const {
     user,
     profile,
+    loading: authLoading,
     signIn,
     signUp,
-    switchDemoRole,
     authNotice,
     clearAuthNotice,
   } = useAuth();
@@ -42,7 +41,7 @@ export default function LoginPage({ mode }) {
   const [errorMsg, setErrorMsg] = useState("");
   const [fieldErrors, setFieldErrors] = useState({});
 
-  if (IS_DEMO_MODE && user) {
+  if (!authLoading && user) {
     const activeRole = profile?.role || user?.role || user?.user_metadata?.role;
     return <Navigate to={resolveSafeRedirect(requestedRedirect, activeRole)} replace />;
   }
@@ -100,13 +99,6 @@ export default function LoginPage({ mode }) {
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleEnterDemoPersona = (role) => {
-    if (!IS_DEMO_MODE || !switchDemoRole) return;
-    const demoUser = switchDemoRole(role);
-    if (!demoUser) return;
-    navigate(resolveSafeRedirect(requestedRedirect, demoUser.role), { replace: true });
   };
 
   return (
@@ -219,46 +211,6 @@ export default function LoginPage({ mode }) {
                 className="mb-4 p-3 rounded-[8px] bg-[#1A2440] border border-[#5B93FF]/40 text-[#EAF0FB] text-[14px]"
               >
                 {authNotice}
-              </div>
-            )}
-
-            {/* Demo Mode Quick Persona Selection */}
-            {IS_DEMO_MODE && (
-              <div className="mb-5 p-3.5 rounded-[14px] bg-[#0A1020] border border-[#3FD8E8]/40">
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-[13px] font-semibold text-[#3FD8E8]">
-                    Demo Mode Active
-                  </span>
-                  <span className="text-[12px] text-[#9AA8C3]">
-                    Instant local preview
-                  </span>
-                </div>
-                <p className="text-[13px] text-[#9AA8C3] mb-3">
-                  Choose a Demo persona below or submit the form to resume testing:
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => handleEnterDemoPersona("student")}
-                  >
-                    Student
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => handleEnterDemoPersona("security")}
-                  >
-                    Security
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => handleEnterDemoPersona("admin")}
-                  >
-                    Admin
-                  </Button>
-                </div>
               </div>
             )}
 

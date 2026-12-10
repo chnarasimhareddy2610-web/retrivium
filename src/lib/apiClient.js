@@ -17,9 +17,6 @@ export const API_URL = (RAW_API_URL || (import.meta.env.DEV ? DEV_FALLBACK_URL :
   "",
 );
 
-const IS_DEMO_MODE =
-  Boolean(import.meta.env.DEV) && import.meta.env.VITE_DEMO_MODE === "true";
-
 let accessToken = null;
 let refreshPromise = null;
 const authExpiredListeners = new Set();
@@ -165,15 +162,6 @@ function resolveUrl(path) {
  * Concurrent callers share one in-flight request.
  */
 export function refreshAccessToken() {
-  if (IS_DEMO_MODE) {
-    return Promise.reject(
-      new ApiError("Auth refresh is disabled in demo mode.", {
-        status: 0,
-        code: "DEMO_MODE",
-      }),
-    );
-  }
-
   if (!refreshPromise) {
     refreshPromise = (async () => {
       let response;
@@ -284,13 +272,6 @@ async function sendRequest(path, { method = "GET", body, token = null } = {}) {
  * @param {boolean} [options.retryOn401] Retry once after a successful refresh.
  */
 export async function apiRequest(path, { method = "GET", body, auth = true, retryOn401 = true } = {}) {
-  if (IS_DEMO_MODE && typeof path === "string" && path.startsWith("/api/auth/")) {
-    throw new ApiError("Authentication requests are disabled in demo mode.", {
-      status: 0,
-      code: "DEMO_MODE",
-    });
-  }
-
   try {
     return await sendRequest(path, { method, body, token: auth ? accessToken : null });
   } catch (error) {

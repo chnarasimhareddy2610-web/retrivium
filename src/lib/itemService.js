@@ -1,12 +1,5 @@
 import { apiRequest } from "./apiClient";
 import { hasValidCoords } from "./geo";
-import {
-  createDemoItem,
-  getDemoItemById,
-  getDemoItems,
-  IS_DEMO_MODE,
-  updateDemoItem,
-} from "./demoData";
 
 /**
  * Item service backed by the Express API (`/api/items`).
@@ -111,10 +104,6 @@ async function fetchItemPages(buildPath) {
  * so a 400 means "configured" and a 503 means "not configured".
  */
 export async function assertImageUploadAvailable() {
-  if (IS_DEMO_MODE) {
-    throw new Error("Photo uploads are unavailable in Demo Mode — submit or edit without a photo.");
-  }
-
   try {
     await apiRequest("/api/items/upload-signature");
   } catch (error) {
@@ -221,7 +210,7 @@ export async function deleteItemImage(publicId) {
  * in-memory cache, expiry buffer, and in-flight request deduplication.
  */
 export async function getSignedImageRecord(imagePath, { forceRefresh = false } = {}) {
-  if (!imagePath || IS_DEMO_MODE) return null;
+  if (!imagePath) return null;
 
   if (forceRefresh) {
     signedImageCache.delete(imagePath);
@@ -297,7 +286,6 @@ export async function getSignedImageUrl(imagePath, options = {}) {
 /** Fetch a single item by ID (`GET /api/items/:id`). */
 export async function fetchItemById(id) {
   if (!id) throw new Error("Item ID is required.");
-  if (IS_DEMO_MODE) return getDemoItemById(id);
   const payload = await apiRequest(`/api/items/${encodeURIComponent(id)}`);
   return payload?.data?.item ?? null;
 }
@@ -306,7 +294,6 @@ export async function fetchItemById(id) {
 export async function updateItem(id, itemData = {}) {
   if (!id) throw new Error("Item ID is required.");
   const body = toItemPayload(itemData);
-  if (IS_DEMO_MODE) return updateDemoItem(id, body);
   const payload = await apiRequest(`/api/items/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body,
@@ -317,7 +304,6 @@ export async function updateItem(id, itemData = {}) {
 /** Insert a new item; the reporter is taken from the access token. */
 export async function insertItem(itemData) {
   const body = toItemPayload(itemData);
-  if (IS_DEMO_MODE) return createDemoItem(body);
   const payload = await apiRequest("/api/items", {
     method: "POST",
     body,
@@ -345,22 +331,17 @@ export async function updateItemImagePath(id, imagePublicId) {
 
 /** Fetch every item for Browse (newest first, paged). */
 export async function fetchAllItems() {
-  if (IS_DEMO_MODE) return getDemoItems();
   return fetchItemPages((page) => `/api/items?page=${page}&limit=${PAGE_SIZE}`);
 }
 
 /** Fetch only the signed-in user's reports (server-scoped ownership). */
 export async function fetchMyItems(userId) {
   if (!userId) return [];
-  if (IS_DEMO_MODE) {
-    return getDemoItems().filter((item) => item.reporterId === userId);
-  }
   return fetchItemPages((page) => `/api/items?mine=true&page=${page}&limit=${PAGE_SIZE}`);
 }
 
 /** Fetch every item for the Security Desk console (Security/Admin only). */
 export async function fetchSecurityItems() {
-  if (IS_DEMO_MODE) return getDemoItems();
   return fetchItemPages((page) => `/api/security/items?page=${page}&limit=${PAGE_SIZE}`);
 }
 

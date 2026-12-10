@@ -7,12 +7,6 @@ import RoleNav from "./RoleNav";
 import Drawer from "../ui/Drawer";
 import RetriviumLogo from "../brand/RetriviumLogo";
 
-const DEMO_ROLE_OPTIONS = [
-  { id: "student", label: "Student" },
-  { id: "security", label: "Security" },
-  { id: "admin", label: "Admin" },
-];
-
 function MobileNavLink({ to, label, icon }) {
   return (
     <NavLink
@@ -40,9 +34,6 @@ function SidebarContent({
   renderAvatar,
   displayName,
   displayRole,
-  isDemoMode,
-  demoRole,
-  onSwitchDemoRole,
   onSignOut,
 }) {
   return (
@@ -113,41 +104,8 @@ function SidebarContent({
         )}
       </div>
 
-      {/* User Card + Demo Mode Role Switcher */}
+      {/* User Card */}
       <div className="px-3 pb-4 pt-3 border-t border-[#2A3656] flex flex-col gap-2.5 flex-shrink-0">
-        {isDemoMode && (
-          <div className="rounded-[10px] bg-[#0A1020] border border-[#2A3656] p-2">
-            <div className="flex items-center justify-between mb-1.5 px-0.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9AA8C3]">
-                Demo Role
-              </span>
-              <span className="px-1.5 py-0.5 rounded bg-[#3FD8E8]/15 border border-[#3FD8E8]/35 text-[#3FD8E8] text-[10px] font-semibold uppercase">
-                Demo
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1" role="group" aria-label="Demo persona switcher">
-              {DEMO_ROLE_OPTIONS.map((option) => {
-                const active = demoRole === option.id;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => onSwitchDemoRole?.(option.id)}
-                    aria-pressed={active}
-                    className={`min-h-[36px] px-1.5 py-1 rounded-[6px] text-[12px] font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? "bg-[#2563EB] text-white shadow-xs"
-                        : "bg-[#121A2E] text-[#9AA8C3] hover:text-[#EAF0FB] hover:bg-[#1A2440]"
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
         <div className="flex items-center gap-2.5 px-2 py-1 rounded-[8px]">
           {renderAvatar("w-9 h-9 text-xs")}
           <div className="flex-1 min-w-0">
@@ -175,12 +133,12 @@ export default function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const prefersReducedMotion = useReducedMotion();
-  const { user, profile, signOut, isDemoMode, demoRole, switchDemoRole } = useAuth();
+  const { user, profile, signOut } = useAuth();
   const [reportMenuOpen, setReportMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const displayName = profile?.full_name || user?.user_metadata?.full_name || user?.email || "User";
-  const displayRole = profile?.role || "Student / Staff";
+  const displayRole = profile?.role || user?.role || "student";
   const avatarUrl = profile?.avatar_url || null;
 
   const userRole = profile?.role || user?.role || user?.user_metadata?.role;
@@ -232,14 +190,6 @@ export default function AppShell() {
     }
   };
 
-  const handleSwitchDemoRole = (nextRole) => {
-    if (!isDemoMode || !switchDemoRole) return;
-    const nextUser = switchDemoRole(nextRole);
-    if (!nextUser) return;
-    closeDrawer();
-    navigate(isSecurityOrAdminRole(nextUser.role) ? "/security" : "/dashboard");
-  };
-
   return (
     <div className="flex min-h-screen w-full max-w-full bg-[#0A1020] text-[#EAF0FB]">
       {/* Keyboard Skip Link */}
@@ -260,9 +210,6 @@ export default function AppShell() {
           renderAvatar={renderAvatar}
           displayName={displayName}
           displayRole={displayRole}
-          isDemoMode={isDemoMode}
-          demoRole={demoRole}
-          onSwitchDemoRole={handleSwitchDemoRole}
           onSignOut={handleSignOut}
         />
       </aside>
@@ -286,9 +233,6 @@ export default function AppShell() {
             renderAvatar={renderAvatar}
             displayName={displayName}
             displayRole={displayRole}
-            isDemoMode={isDemoMode}
-            demoRole={demoRole}
-            onSwitchDemoRole={handleSwitchDemoRole}
             onSignOut={handleSignOut}
           />
         </Drawer>
@@ -314,18 +258,6 @@ export default function AppShell() {
               </span>
             </button>
             <RetriviumLogo variant="lockup" size="sm" />
-            {isDemoMode && (
-              <select
-                aria-label="Switch demo role"
-                value={demoRole || "student"}
-                onChange={(e) => handleSwitchDemoRole(e.target.value)}
-                className="min-h-[32px] px-1.5 py-0.5 rounded-[6px] bg-[#1A2440] text-[#3FD8E8] text-[11px] font-semibold uppercase border border-[#3FD8E8]/40 cursor-pointer flex-shrink-0 focus:outline-none"
-              >
-                <option value="student">Demo: Student</option>
-                <option value="security">Demo: Security</option>
-                <option value="admin">Demo: Admin</option>
-              </select>
-            )}
           </div>
 
           <div className="flex items-center gap-0.5 sm:gap-1 flex-shrink-0">
